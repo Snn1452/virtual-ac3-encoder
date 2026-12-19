@@ -64,6 +64,17 @@ public:
     return n;
   }
 
+  // Producer: append only complete frames. Audio capture must never leave a partial
+  // interleaved sample frame at the ring head when the buffer runs out of space.
+  size_t WriteAligned(const void* src, size_t n, size_t frameBytes)
+  {
+    if (frameBytes == 0)
+      return 0;
+
+    const size_t writable = std::min(n, SpaceAvailable());
+    return Write(src, writable - (writable % frameBytes));
+  }
+
   // Consumer: copy up to n bytes WITHOUT consuming. Returns bytes copied.
   size_t Peek(void* dst, size_t n) const
   {

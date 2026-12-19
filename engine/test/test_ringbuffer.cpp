@@ -75,6 +75,33 @@ TEST_CASE("write clamps at capacity (no overrun)")
   CHECK(rb.SpaceAvailable() == 0);
 }
 
+TEST_CASE("frame-aligned writes never leave a partial PCM frame in the ring")
+{
+  RingBuffer rb(16);
+  uint8_t first[12] = {};
+  uint8_t second[8] = {};
+  for (int i = 0; i < 12; ++i) first[i] = static_cast<uint8_t>(i + 1);
+  for (int i = 0; i < 8; ++i) second[i] = static_cast<uint8_t>(100 + i);
+
+  CHECK(rb.WriteAligned(first, sizeof(first), 4) == 12);
+  CHECK(rb.WriteAligned(second, sizeof(second), 4) == 4);
+  CHECK(rb.BytesAvailable() == 16);
+
+  uint8_t output[16] = {};
+  CHECK(rb.Read(output, sizeof(output)) == sizeof(output));
+  for (int i = 0; i < 12; ++i) CHECK(output[i] == first[i]);
+  for (int i = 0; i < 4; ++i) CHECK(output[12 + i] == second[i]);
+}
+
+TEST_CASE("frame-aligned writes return zero when free space cannot hold one frame")
+{
+  RingBuffer rb(8);
+  uint8_t bytes[8] = {};
+  CHECK(rb.Write(bytes, 5) == 5);
+  CHECK(rb.WriteAligned(bytes, 3, 4) == 0);
+  CHECK(rb.BytesAvailable() == 5);
+}
+
 TEST_CASE("read/discard clamp at available")
 {
   RingBuffer rb(64);

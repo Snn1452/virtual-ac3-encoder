@@ -64,4 +64,6 @@ private:
   std::array<std::atomic<float>, 2> gainsLinear_;
   std::vector<uint8_t> inputStaging_;
   uint32_t cycle_ = 0;
+  bool primed_ = false;
+  uint64_t underrunCount_ = 0;
 };

@@ -213,7 +213,28 @@ bool WasapiPcmOutput::Start()
     return false;
   }
   ResetEvent(stopEvent_);
-  HRESULT hr = client_->Start();
+  primed_ = false;
+  underrunCount_ = 0;
+
+  // Event-driven render clients must have a complete initial buffer before Start().
+  BYTE* initialOutput = nullptr;
+  HRESULT hr = render_->GetBuffer(bufferFrames_, &initialOutput);
+  if (FAILED(hr) || !initialOutput)
+  {
+    running_.store(false);
+    std::fprintf(stderr, "[WasapiPcmOutput] initial GetBuffer failed: %s\n", HrStr(hr).c_str());
+    return false;
+  }
+  std::memset(initialOutput, 0, static_cast<size_t>(bufferFrames_) * outBytesPerFrame_);
+  hr = render_->ReleaseBuffer(bufferFrames_, AUDCLNT_BUFFERFLAGS_SILENT);
+  if (FAILED(hr))
+  {
+    running_.store(false);
+    std::fprintf(stderr, "[WasapiPcmOutput] initial ReleaseBuffer failed: %s\n", HrStr(hr).c_str());
+    return false;
+  }
+
+  hr = client_->Start();
   if (FAILED(hr)) {
     running_.store(false);
     std::fprintf(stderr, "[WasapiPcmOutput] client Start failed: %s\n", HrStr(hr).c_str());
@@ -302,14 +323,16 @@ void WasapiPcmOutput::ThreadProc()
   HANDLE mmcss = AvSetMmThreadCharacteristicsW(L"Pro Audio", &taskIndex);
   const size_t stagingBytes = static_cast<size_t>(bufferFrames_) * capBytesPerFrame_;
   inputStaging_.assign(stagingBytes, 0);
-
+  const size_t startupReserveFrames =
+      std::max<size_t>(safeFrames_, static_cast<size_t>(bufferFrames_));
   HANDLE waits[2] = { dataEvent_, stopEvent_ };
+
   while (running_.load(std::memory_order_relaxed)) {
     const DWORD waitResult = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
     if (waitResult == WAIT_OBJECT_0 + 1)
       break;
     if (waitResult != WAIT_OBJECT_0) {
-      std::fprintf(stderr, "[WasapiPcmOutput] render event wait failed: %lu\\n", GetLastError());
+      std::fprintf(stderr, "[WasapiPcmOutput] render event wait failed: %lu\n", GetLastError());
       break;
     }
 
@@ -331,14 +354,55 @@ void WasapiPcmOutput::ThreadProc()
     }
 
     const size_t wantedBytes = static_cast<size_t>(writableFrames) * capBytesPerFrame_;
-    std::fill(inputStaging_.begin(), inputStaging_.begin() + wantedBytes, 0);
-    const size_t availableBytes = ring_->BytesAvailable();
-    size_t readBytes = std::min(wantedBytes, (availableBytes / capBytesPerFrame_) * capBytesPerFrame_);
-    if (readBytes > 0) {
-      const size_t got = ring_->Read(inputStaging_.data(), readBytes);
-      readBytes = (got / capBytesPerFrame_) * capBytesPerFrame_;
-      if (readBytes < wantedBytes)
-        std::fill(inputStaging_.begin() + readBytes, inputStaging_.begin() + wantedBytes, 0);
+    const size_t availableFrames = ring_->BytesAvailable() / capBytesPerFrame_;
+
+    // Build a stable startup reserve before consuming the capture clock. If a render
+    // event arrives before the ring has enough complete PCM frames, keep the endpoint
+    // clock running with a whole silent block rather than fragmenting the audio block.
+    if (!primed_ && availableFrames < startupReserveFrames + writableFrames)
+    {
+      std::memset(output, 0, static_cast<size_t>(writableFrames) * outBytesPerFrame_);
+      hr = render_->ReleaseBuffer(writableFrames, AUDCLNT_BUFFERFLAGS_SILENT);
+      if (FAILED(hr)) {
+        std::fprintf(stderr, "[WasapiPcmOutput] ReleaseBuffer during startup priming failed: %s\n",
+                     HrStr(hr).c_str());
+        break;
+      }
+      continue;
+    }
+    primed_ = true;
+
+    // Never consume a partial render block. The previous code read whatever happened
+    // to be available and padded the tail with zeros, which inserted discontinuities
+    // when the capture and render clocks were briefly out of phase.
+    if (availableFrames < writableFrames)
+    {
+      ++underrunCount_;
+      if (underrunCount_ == 1 || (underrunCount_ % 100) == 0)
+        std::fprintf(stderr,
+                     "[WasapiPcmOutput] input underrun: %llu complete frames available, %u required.\n",
+                     static_cast<unsigned long long>(availableFrames), writableFrames);
+      std::memset(output, 0, static_cast<size_t>(writableFrames) * outBytesPerFrame_);
+      hr = render_->ReleaseBuffer(writableFrames, AUDCLNT_BUFFERFLAGS_SILENT);
+      if (FAILED(hr)) {
+        std::fprintf(stderr, "[WasapiPcmOutput] ReleaseBuffer after underrun failed: %s\n",
+                     HrStr(hr).c_str());
+        break;
+      }
+      continue;
+    }
+
+    const size_t got = ring_->Read(inputStaging_.data(), wantedBytes);
+    if (got != wantedBytes)
+    {
+      std::fprintf(stderr, "[WasapiPcmOutput] ring read mismatch: %zu bytes requested, %zu received.\n",
+                   wantedBytes, got);
+      std::memset(output, 0, static_cast<size_t>(writableFrames) * outBytesPerFrame_);
+      hr = render_->ReleaseBuffer(writableFrames, AUDCLNT_BUFFERFLAGS_SILENT);
+      if (FAILED(hr))
+        std::fprintf(stderr, "[WasapiPcmOutput] ReleaseBuffer after ring mismatch failed: %s\n",
+                     HrStr(hr).c_str());
+      continue;
     }
 
     const uint8_t* inPlanes[1] = { inputStaging_.data() };
@@ -366,8 +430,10 @@ void WasapiPcmOutput::ThreadProc()
             for (int i = 0; i < produced; ++i)
             {
               float l = std::fabs(f[2 * i]), r = std::fabs(f[2 * i + 1]);
-              if (l > pL) pL = l; if (r > pR) pR = r;
-              sqL += l * l; sqR += r * r;
+              if (l > pL) pL = l;
+              if (r > pR) pR = r;
+              sqL += l * l;
+              sqR += r * r;
             }
           }
           else if (outSampleFmt_ == AV_SAMPLE_FMT_S16)
@@ -376,17 +442,35 @@ void WasapiPcmOutput::ThreadProc()
             for (int i = 0; i < produced; ++i)
             {
               float l = std::fabs(s[2 * i] / 32768.0f), r = std::fabs(s[2 * i + 1] / 32768.0f);
-              if (l > pL) pL = l; if (r > pR) pR = r;
-              sqL += l * l; sqR += r * r;
+              if (l > pL) pL = l;
+              if (r > pR) pR = r;
+              sqL += l * l;
+              sqR += r * r;
+            }
+          }
+          else if (outSampleFmt_ == AV_SAMPLE_FMT_S32)
+          {
+            const int32_t* s = reinterpret_cast<const int32_t*>(output);
+            for (int i = 0; i < produced; ++i)
+            {
+              float l = static_cast<float>(std::fabs(static_cast<double>(s[2 * i]) / 2147483648.0));
+              float r = static_cast<float>(std::fabs(static_cast<double>(s[2 * i + 1]) / 2147483648.0));
+              if (l > pL) pL = l;
+              if (r > pR) pR = r;
+              sqL += l * l;
+              sqR += r * r;
             }
           }
           ms->peakLevels[0] = pL;
           ms->peakLevels[1] = pR;
           ms->rmsLevels[0] = static_cast<float>(std::sqrt(sqL / produced));
           ms->rmsLevels[1] = static_cast<float>(std::sqrt(sqR / produced));
-          for (int c = 2; c < 6; ++c) { ms->peakLevels[c] = 0.0f; ms->rmsLevels[c] = 0.0f; }
+          for (int c = 2; c < 6; ++c) {
+            ms->peakLevels[c] = 0.0f;
+            ms->rmsLevels[c] = 0.0f;
+          }
           ms->active = 1;
-          ms->frameCounter++;
+          ++ms->frameCounter;
         }
       }
     }
@@ -397,7 +481,6 @@ void WasapiPcmOutput::ThreadProc()
       break;
     }
 
-    // Bound latency if the capture and render clocks drift apart over long sessions.
     if ((cycle_++ % 64) == 0) {
       const size_t queuedFrames = ring_->BytesAvailable() / capBytesPerFrame_;
       const size_t target = std::max<size_t>(safeFrames_, static_cast<size_t>(bufferFrames_)) * 2;

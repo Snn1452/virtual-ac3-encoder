@@ -402,7 +402,14 @@ bool WasapiPassthrough::StartOutput()
 
   if (!AudioActivityDetector::HasSignal(staging_.data(), static_cast<size_t>(framesPerPacket_),
                                         capFmt_.channels, capFmt_.bits, capFmt_.isFloat))
+  {
+    std::fprintf(stderr,
+                 "[WasapiPassthrough] capture event reached output startup, but the first %d-frame packet "
+                 "was below the audio threshold (%u ch, %u-bit %s).\n",
+                 framesPerPacket_, capFmt_.channels, capFmt_.bits,
+                 capFmt_.isFloat ? "float" : "integer");
     return false;
+  }
   activity_.Observe(staging_.data(), static_cast<size_t>(framesPerPacket_),
                     capFmt_.channels, capFmt_.bits, capFmt_.isFloat);
 
@@ -436,6 +443,10 @@ bool WasapiPassthrough::StartOutput()
 
   if (!activity_.IsActive() || shouldStop)
   {
+    std::fprintf(stderr,
+                 "[WasapiPassthrough] startup pre-roll contained no active PCM; output remains armed. "
+                 "active=%u stop=%u.\n",
+                 activity_.IsActive() ? 1u : 0u, shouldStop ? 1u : 0u);
     startupPrerollBurstsRemaining_ = 0;
     client_->Reset();
     return false;
@@ -567,6 +578,12 @@ void WasapiPassthrough::ThreadProc()
       if (foundAudio && ring_->BytesAvailable() >= primeTargetBytes)
       {
         outputStarted = StartOutput();
+        if (!outputStarted)
+          std::fprintf(stderr,
+                       "[WasapiPassthrough] encoded stream start attempt failed; retrying on next capture packet. "
+                       "queued=%zu frames, codec=%s.\n",
+                       ring_->BytesAvailable() / capBytesPerFrame_,
+                       params_.codec == SpdifEncoder::Codec::DTS ? "DTS" : "AC-3");
         if (!outputStarted && WaitForSingleObject(stopEvent_, 50) == WAIT_OBJECT_0)
           break;
         continue;

@@ -156,14 +156,19 @@ void WasapiCapture::ThreadProc()
         const bool isAudioActive = contentDetector_.IsAudioActive();
         audioActive_.store(isAudioActive, std::memory_order_relaxed);
         multichannelActive_.store(contentDetector_.IsMultichannelActive(), std::memory_order_relaxed);
-        if (ring_->Write(input, bytes) > 0 && isAudioActive)
+        const size_t written = ring_->WriteAligned(input, bytes, bpf);
+        // A normal (non-SILENT) WASAPI packet is a useful wakeup even if the software
+        // activity detector rejects its level/format. The passthrough consumer verifies
+        // actual sample activity before starting the IEC 61937 carrier.
+        if (written > 0 && (isAudioActive || !(flags & AUDCLNT_BUFFERFLAGS_SILENT)))
           SetEvent(audioDataEvent_);
       }
       else
       {
         audioActive_.store(true, std::memory_order_relaxed);
         multichannelActive_.store(fmt_.channels > 2, std::memory_order_relaxed);
-        SetEvent(audioDataEvent_);
+        if (ring_->WriteAligned(input, bytes, bpf) > 0)
+          SetEvent(audioDataEvent_);
       }
       capture_->ReleaseBuffer(frames);
     }

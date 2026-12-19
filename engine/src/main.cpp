@@ -367,6 +367,7 @@ int main(int argc, char** argv)
     bool isPcm = false;
     bool autoMode = false;
     bool dtsMode = false;
+    bool pcmUnavailable = false;
     bool running = false;
 
     bool StartSelectedOutput(const Config& c, Route route)
@@ -541,6 +542,10 @@ int main(int argc, char** argv)
         // Explicit upmix settings intentionally use the encoder even for stereo input.
         const bool upmixRequested = c.upmix != "off";
         desiredRoute = (capture->IsMultichannelActive() || upmixRequested) ? Route::Encoded : Route::Pcm;
+        // If the endpoint cannot open a normal PCM stereo stream, keep audio working
+        // through the selected multichannel encoder instead of repeatedly going silent.
+        if (desiredRoute == Route::Pcm && pcmUnavailable)
+          desiredRoute = Route::Encoded;
       }
 
       if (desiredRoute == activeRoute)
@@ -569,6 +574,16 @@ int main(int argc, char** argv)
 
       if (!StartSelectedOutput(c, desiredRoute))
       {
+        if (desiredRoute == Route::Pcm)
+        {
+          pcmUnavailable = true;
+          std::fprintf(stderr,
+                       "[AutoMode] uncompressed PCM output is unavailable; falling back to %s for this run.\n",
+                       dtsMode ? "DTS" : "AC-3");
+          if (StartSelectedOutput(c, Route::Encoded))
+            return;
+        }
+
         std::fprintf(stderr, "[AutoMode] could not start %s output; retrying shortly.\n",
                      desiredRoute == Route::Pcm ? "PCM" : (dtsMode ? "DTS" : "AC-3"));
         ring->Clear();
@@ -589,6 +604,7 @@ int main(int argc, char** argv)
       running = false;
       autoMode = false;
       dtsMode = false;
+      pcmUnavailable = false;
       if (hadOutput)
         std::this_thread::sleep_for(std::chrono::milliseconds(40));
     }

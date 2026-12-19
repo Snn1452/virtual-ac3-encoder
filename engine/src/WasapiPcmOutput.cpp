@@ -134,10 +134,39 @@ bool WasapiPcmOutput::Init(IMMDevice* dev, RingBuffer* ring, const CaptureFormat
   int swrResult = swr_alloc_set_opts2(&swr_, &outLayout, outSampleFmt_, static_cast<int>(outRate_),
                                       &inLayout, inSampleFmt_, static_cast<int>(capFmt_.sampleRate),
                                       0, nullptr);
+  if (swrResult >= 0 && swr_)
+  {
+    // Auto PCM routing only reaches this output for front-only stereo or center-only mono.
+    // Preserve FL/FR unchanged; fold a center-only mono source equally into L/R. Do not
+    // allow the default 5.1 downmix matrix to silently mix LFE or surround into stereo.
+    std::vector<double> matrix(static_cast<size_t>(2) * capFmt_.channels, 0.0);
+    const int frontLeft = av_channel_layout_index_from_channel(&inLayout, AV_CHAN_FRONT_LEFT);
+    const int frontRight = av_channel_layout_index_from_channel(&inLayout, AV_CHAN_FRONT_RIGHT);
+    const int frontCenter = av_channel_layout_index_from_channel(&inLayout, AV_CHAN_FRONT_CENTER);
+    constexpr double kCenterDownmix = 0.70710678118654752440;
+    if (frontLeft >= 0)
+      matrix[static_cast<size_t>(frontLeft)] = 1.0;
+    if (frontRight >= 0)
+      matrix[capFmt_.channels + static_cast<size_t>(frontRight)] = 1.0;
+    if (frontCenter >= 0)
+    {
+      matrix[static_cast<size_t>(frontCenter)] = kCenterDownmix;
+      matrix[capFmt_.channels + static_cast<size_t>(frontCenter)] = kCenterDownmix;
+    }
+
+    if (frontLeft < 0 && frontRight < 0 && frontCenter < 0)
+      swrResult = AVERROR(EINVAL);
+    else
+      swrResult = swr_set_matrix(swr_, matrix.data(), static_cast<int>(capFmt_.channels));
+  }
+
+  if (swrResult >= 0 && swr_)
+    swrResult = swr_init(swr_);
+
   av_channel_layout_uninit(&inLayout);
   av_channel_layout_uninit(&outLayout);
-  if (swrResult < 0 || !swr_ || swr_init(swr_) < 0) {
-    std::fprintf(stderr, "[WasapiPcmOutput] could not initialize PCM format converter\n");
+  if (swrResult < 0 || !swr_) {
+    std::fprintf(stderr, "[WasapiPcmOutput] could not initialize PCM format converter with a safe stereo matrix\n");
     CoTaskMemFree(mix);
     return false;
   }

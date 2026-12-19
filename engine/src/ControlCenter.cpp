@@ -1145,8 +1145,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR pCmdLine, int) {
 
             // Output Format
             const char* modes[] = {
-                "Auto: Lossless PCM Stereo / DTS 5.1 Multichannel",
-                "Auto: Lossless PCM Stereo / Dolby Digital 5.1",
+                "Auto: Uncompressed PCM Stereo / DTS 5.1 Multichannel",
+                "Auto: Uncompressed PCM Stereo / Dolby Digital 5.1",
                 "DTS 5.1 Surround (Always)",
                 "Dolby Digital 5.1 (AC3, Always)",
                 "PCM Stereo 2.0 (Always)"
@@ -1198,7 +1198,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR pCmdLine, int) {
             if (ImGui::Combo("Stereo Upmix", &g_upmixMode, upmixes, IM_ARRAYSIZE(upmixes))) {
                 TriggerApplySettings();
             }
-            ImGui::TextDisabled("Auto uses PCM for up to two active channels when Upmix is Off; more active channels or an explicit upmix selection uses the selected bitstream.");
+            ImGui::TextDisabled("Auto uses PCM for front-only stereo or center-only mono; any LFE/surround content or center mixed with another channel uses the selected bitstream.");
             ImGui::TextDisabled("Off disables generated surround channels only; it does not disable the selected encoder.");
 
             ImGui::Spacing();

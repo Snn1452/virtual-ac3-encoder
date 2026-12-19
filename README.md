@@ -129,12 +129,13 @@ Download the latest release from **[Releases](https://github.com/PatalJunior/vir
 
 In **Auto (PCM/DTS)** mode, the endpoint's reported channel count is not treated as the source channel count. Shared-mode virtual endpoints commonly expose a fixed 5.1 mix format even when an application is playing stereo. The engine therefore examines actual PCM samples mapped through the speaker channel mask:
 
-- One or two active channels: send ordinary uncompressed stereo PCM.
-- More than two active channels: send the selected multichannel bitstream (DTS by default).
+- Front Left/Right-only content: send ordinary uncompressed stereo PCM without surround encoding.
+- Center-only mono content: fold Center equally into stereo PCM at -3 dB per side.
+- Any active LFE or surround channel, or Center combined with another active channel: send the selected multichannel bitstream (DTS by default). This avoids the old mistake of treating two active channels such as Front Left + LFE as stereo.
+- Channel activity is measured as per-channel RMS over each capture packet (−78 dBFS threshold), not by a single non-zero sample. A five-second multichannel hold avoids route flapping during short gaps.
 - Unknown or inconsistent multichannel speaker masks: fail safe to encoded multichannel output rather than silently downmixing unknown channels. For automatic routing, use an input endpoint with a valid speaker mask (for example, standard VB-CABLE **CABLE Input** configured as 5.1); a DirectOut/zero-mask endpoint such as some 16-channel Line Out pins is intentionally treated as unknown.
-- Multichannel classification has a five-second hold to avoid switching during short gaps; overall digital silence returns the engine to idle.
 
-A mono source, including Center-only dialogue, remains on the uncompressed PCM route. The manual **DTS**, **AC-3**, and **PCM** modes remain available. Auto mode stops the previous WASAPI output before switching formats. Explicitly enabling an upmix mode selects the encoder route for stereo content.
+The PCM stereo matrix preserves Front Left/Right at unity and only folds Center when it is the sole active non-front channel; LFE and surround are never silently discarded by the PCM path. The PCM output is uncompressed, although Windows/device format conversion means this path is not guaranteed to be bit-perfect. The manual **DTS**, **AC-3**, and **PCM** modes remain available. If the endpoint cannot open PCM output, Auto mode falls back to the selected DTS/AC-3 route instead of remaining silent.
 
 ### Automatic S/PDIF Idle
 

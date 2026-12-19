@@ -36,6 +36,9 @@ bool WasapiCapture::Init(IMMDevice* dev, bool loopback, REFERENCE_TIME bufferHns
     fmt_.channelMask = ext->dwChannelMask;
     fmt_.isFloat = (ext->SubFormat == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT);
   }
+  contentDetector_.Configure(fmt_.channels, fmt_.sampleRate, fmt_.channelMask, fmt_.bits, fmt_.isFloat);
+  audioActive_.store(false, std::memory_order_relaxed);
+  multichannelActive_.store(false, std::memory_order_relaxed);
 
   isEventDriven_ = !loopback_;
   DWORD flags = loopback_ ? AUDCLNT_STREAMFLAGS_LOOPBACK : AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
@@ -74,6 +77,9 @@ bool WasapiCapture::Start()
   if (running_.exchange(true))
     return true;
   ResetEvent(stopEvent_);
+  contentDetector_.Reset();
+  audioActive_.store(false, std::memory_order_relaxed);
+  multichannelActive_.store(false, std::memory_order_relaxed);
   HR_FAIL(client_->Start(), "client Start");
   thread_ = std::thread(&WasapiCapture::ThreadProc, this);
   return true;
@@ -112,16 +118,26 @@ void WasapiCapture::ThreadProc()
         break;
 
       const size_t bytes = static_cast<size_t>(frames) * bpf;
+      const uint8_t* input = data;
       if (flags & AUDCLNT_BUFFERFLAGS_SILENT)
       {
-        // Push silence so the timeline stays continuous.
+        // Keep the timeline continuous and let both detectors observe true silence.
         static thread_local std::vector<uint8_t> zeros;
         if (zeros.size() < bytes) zeros.assign(bytes, 0);
-        ring_->Write(zeros.data(), bytes);
+        input = zeros.data();
       }
-      else if (data)
+
+      if (input)
       {
-        ring_->Write(data, bytes); // overflow is dropped by the ring (consumer trims drift)
+        contentDetector_.Observe(input, frames);
+        audioActive_.store(contentDetector_.IsAudioActive(), std::memory_order_relaxed);
+        multichannelActive_.store(contentDetector_.IsMultichannelActive(), std::memory_order_relaxed);
+        ring_->Write(input, bytes);
+      }
+      else
+      {
+        audioActive_.store(true, std::memory_order_relaxed);
+        multichannelActive_.store(fmt_.channels > 2, std::memory_order_relaxed);
       }
       capture_->ReleaseBuffer(frames);
     }

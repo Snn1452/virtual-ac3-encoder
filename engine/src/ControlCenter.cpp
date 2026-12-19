@@ -84,7 +84,7 @@ int g_selectedOutDevice = 0;
 bool g_showAllRenderDevices = false;
 
 // Settings
-int g_outputMode = 0; // 0=DTS 5.1, 1=AC3 5.1, 2=PCM Stereo
+int g_outputMode = 0; // 0=Auto PCM/DTS, 1=Auto PCM/AC3, 2=DTS, 3=AC3, 4=PCM
 int g_dtsBitrate = 0; // 0=Full 1536k, 1=Half 768k
 int g_ac3Bitrate = 0; // 0=640k, 1=448k
 int g_latencyPreset = 2; // 0=Extreme, 1=Fast, 2=Balanced, 3=Safe, 4=Relaxed
@@ -228,8 +228,8 @@ static bool ProbeDeviceFormat(IMMDevice* dev, const GUID& subFormat, int rate) {
 }
 
 bool IsOutputAllowedForMode(const AudioDevice& dev, int mode) {
-    if (mode == 0) return dev.supportsDts;
-    if (mode == 1) return dev.supportsAc3;
+    if (mode == 0 || mode == 2) return dev.supportsDts;
+    if (mode == 1 || mode == 3) return dev.supportsAc3;
     return dev.supportsPcm;
 }
 
@@ -413,9 +413,15 @@ void SaveConfiguration(int reloadId = 0) {
     cfg["loopback"] = g_loopback ? "1" : "0";
 
     if (g_outputMode == 0) {
-        cfg["output_mode"] = "dts";
+        cfg["output_mode"] = "auto";
         cfg["dts_rate"] = (g_dtsBitrate == 0) ? "full" : "half";
     } else if (g_outputMode == 1) {
+        cfg["output_mode"] = "auto-ac3";
+        cfg["bitrate"] = (g_ac3Bitrate == 0) ? "640000" : "448000";
+    } else if (g_outputMode == 2) {
+        cfg["output_mode"] = "dts";
+        cfg["dts_rate"] = (g_dtsBitrate == 0) ? "full" : "half";
+    } else if (g_outputMode == 3) {
         cfg["output_mode"] = "ac3";
         cfg["bitrate"] = (g_ac3Bitrate == 0) ? "640000" : "448000";
     } else {
@@ -461,9 +467,12 @@ void LoadConfiguration() {
     if (g_selectedOutDevice < 0 && !g_renderDevices.empty()) g_selectedOutDevice = 0;
 
     const std::string mode = cfg["output_mode"];
-    if (mode == "dts") g_outputMode = 0;
-    else if (mode == "pcm") g_outputMode = 2;
-    else g_outputMode = 1; // ac3 default
+    if (mode == "auto" || mode.empty()) g_outputMode = 0;
+    else if (mode == "auto-ac3") g_outputMode = 1;
+    else if (mode == "dts") g_outputMode = 2;
+    else if (mode == "ac3") g_outputMode = 3;
+    else if (mode == "pcm") g_outputMode = 4;
+    else g_outputMode = 0;
 
     const std::string dtsR = cfg["dts_rate"];
     g_dtsBitrate = (dtsR == "half" || dtsR == "768000" || dtsR == "768k") ? 1 : 0;
@@ -1000,8 +1009,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR pCmdLine, int) {
 
         // --- 1. Master Power Bar ---
         const MeterSharedState* meterState = g_meterMem.IsOpen() ? g_meterMem.Get() : nullptr;
-        const bool isTransmitting = isRunning &&
-            (g_outputMode == 2 || (meterState && meterState->active != 0));
+        const bool isTransmitting = isRunning && meterState && meterState->active != 0;
         ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f);
         if (isRunning) {
             if (isTransmitting) {
@@ -1136,7 +1144,13 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR pCmdLine, int) {
             ImGui::Checkbox("Show all system audio outputs (including incompatible / analog)", &g_showAllRenderDevices);
 
             // Output Format
-            const char* modes[] = { "DTS 5.1 Surround", "Dolby Digital 5.1 (AC3)", "PCM Stereo 2.0 (Pass-through)" };
+            const char* modes[] = {
+                "Auto: Lossless PCM Stereo / DTS 5.1 Multichannel",
+                "Auto: Lossless PCM Stereo / Dolby Digital 5.1",
+                "DTS 5.1 Surround (Always)",
+                "Dolby Digital 5.1 (AC3, Always)",
+                "PCM Stereo 2.0 (Always)"
+            };
             if (ImGui::Combo("Encoder Mode", &g_outputMode, modes, IM_ARRAYSIZE(modes))) {
                 if (!g_outAutoSpdif && g_selectedOutDevice >= 0 && static_cast<size_t>(g_selectedOutDevice) < g_renderDevices.size()) {
                     if (!IsOutputAllowedForMode(g_renderDevices[static_cast<size_t>(g_selectedOutDevice)], g_outputMode)) {
@@ -1147,12 +1161,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR pCmdLine, int) {
             }
 
             // Bitrates
-            if (g_outputMode == 0) { // DTS
+            if (g_outputMode == 0 || g_outputMode == 2) { // DTS or Auto DTS
                 const char* dtsRates[] = { "1536 kbps (Full-Rate Core - Maximum Fidelity)", "768 kbps (Half-Rate Core - High Compatibility)" };
                 if (ImGui::Combo("DTS Bitrate", &g_dtsBitrate, dtsRates, IM_ARRAYSIZE(dtsRates))) {
                     TriggerApplySettings();
                 }
-            } else if (g_outputMode == 1) { // AC3
+            } else if (g_outputMode == 1 || g_outputMode == 3) { // AC3 or Auto AC3
                 const char* ac3Rates[] = { "640 kbps (Maximum Optical Quality)", "448 kbps (Standard DVD Rate)" };
                 if (ImGui::Combo("AC3 Bitrate", &g_ac3Bitrate, ac3Rates, IM_ARRAYSIZE(ac3Rates))) {
                     TriggerApplySettings();
@@ -1184,10 +1198,14 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR pCmdLine, int) {
             if (ImGui::Combo("Stereo Upmix", &g_upmixMode, upmixes, IM_ARRAYSIZE(upmixes))) {
                 TriggerApplySettings();
             }
-            ImGui::TextDisabled("Off disables generated surround channels only; the selected DTS/AC-3 bitstream remains active while audio is present.");
+            ImGui::TextDisabled("Auto uses PCM for up to two active channels when Upmix is Off; more active channels or an explicit upmix selection uses the selected bitstream.");
+            ImGui::TextDisabled("Off disables generated surround channels only; it does not disable the selected encoder.");
 
             ImGui::Spacing();
-            const char* activeModeStr = (g_outputMode == 0) ? "DTS 5.1" : ((g_outputMode == 1) ? "Dolby Digital (AC3)" : "PCM Stereo");
+            const char* activeModeStr = (g_outputMode == 0) ? "Auto (PCM/DTS)" :
+                ((g_outputMode == 1) ? "Auto (PCM/AC3)" :
+                ((g_outputMode == 2) ? "DTS 5.1" :
+                ((g_outputMode == 3) ? "Dolby Digital (AC3)" : "PCM Stereo")));
             ImGui::TextColored(ImVec4(0.20f, 0.85f, 0.65f, 1.0f), "[Settings Active: %s | %s Latency]", activeModeStr, latencies[g_latencyPreset]);
         }
 

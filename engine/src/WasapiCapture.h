@@ -5,6 +5,7 @@
 // thread; this is the producer / input-clock side of the pipeline.
 #pragma once
 
+#include "ChannelContentDetector.h"
 #include "ComUtil.h"
 #include "RingBuffer.h"
 
@@ -44,11 +45,16 @@ public:
   void Stop();
 
   const CaptureFormat& Format() const { return fmt_; }
+  bool IsAudioActive() const { return audioActive_.load(std::memory_order_relaxed); }
+  bool IsMultichannelActive() const { return multichannelActive_.load(std::memory_order_relaxed); }
 
 private:
   void ThreadProc();
 
   RingBuffer*               ring_ = nullptr;
+  ChannelContentDetector    contentDetector_;
+  std::atomic_bool          audioActive_{false};
+  std::atomic_bool          multichannelActive_{false};
   ComPtr<IAudioClient>      client_;
   ComPtr<IAudioCaptureClient> capture_;
   CaptureFormat             fmt_;

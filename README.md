@@ -13,7 +13,7 @@ A real-time Windows 10/11 software implementation of **Dolby Digital Live (DDL)*
 
 | Feature | Details |
 | :--- | :--- |
-| **Multi-Format Digital Output** | **DTS Core 5.1** (`1536 kbps` full-rate / `768 kbps` half-rate), **Dolby Digital AC-3 5.1** (`640 kbps` / `448 kbps`), and **PCM Stereo 2.0** over **Toslink Optical (S/PDIF)** or **HDMI ARC**. |
+| **Multi-Format Digital Output** | Automatic uncompressed PCM Stereo 2.0 for front-only stereo content, with DTS Core 5.1 or Dolby Digital AC-3 5.1 for active multichannel content; both codecs remain manually selectable. |
 | **Automatic Bitstream Idle** | Starts DTS/AC-3 only when audible PCM arrives; stops the IEC 61937 stream after `750 ms` of digital silence and restarts automatically with a short receiver-lock pre-roll. |
 | **Smart Multi-Layout Upmixing (`5.1` / `3.1` / `3.0` / `2.1`)** | **Dynamic Surround 5.1** (auto-detects stereo inside 5.1 streams and upmixes to all 6 speakers while passing true discrete 5.1 untouched), **Front Stage 3.1** (`FL+FR+C+LFE`), **Front Stage 3.0** (`FL+FR+C`, ideal for 3.0 HDMI ARC soundbars), **Stereo + Sub 2.1** (`FL+FR+LFE`), **Always 5.1 / 3.1**, or **Off**. |
 | **Dolby Control Center (DX11 GUI)** | Hardware-accelerated **Dear ImGui + DirectX 11** dark studio UI with **60 FPS 6-channel VU meters** (peak hold + dB readouts), per-speaker level trims (`-60 dB` to `0 dB` + mute), live hot-reload (zero audio interruption when changing modes/trims), and system tray integration. |
@@ -124,6 +124,17 @@ Download the latest release from **[Releases](https://github.com/PatalJunior/vir
 - **Stereo + Sub 2.1 (Bookshelf + Subwoofer)**: Extracts low-frequency bass (`< 140 Hz`) to the **Subwoofer (LFE)** while folding centered vocals back into **Front Left & Right** and keeping Center and rear surrounds silent.
 - **Always Surround 5.1 / Always Front Stage 3.1**: Forces upmixing unconditionally on all inputs.
 - **Off (Default)**: No generated surround channels; preserves source channel content. The selected DTS/AC-3 transport remains multichannel while audio is present.
+
+### Automatic PCM / Multichannel Routing
+
+In **Auto (PCM/DTS)** mode, the endpoint's reported channel count is not treated as the source channel count. Shared-mode virtual endpoints commonly expose a fixed 5.1 mix format even when an application is playing stereo. The engine therefore examines actual PCM samples mapped through the speaker channel mask:
+
+- One or two active channels: send ordinary uncompressed stereo PCM.
+- More than two active channels: send the selected multichannel bitstream (DTS by default).
+- Unknown or inconsistent multichannel speaker masks: fail safe to encoded multichannel output rather than silently downmixing unknown channels. For automatic routing, use an input endpoint with a valid speaker mask (for example, standard VB-CABLE **CABLE Input** configured as 5.1); a DirectOut/zero-mask endpoint such as some 16-channel Line Out pins is intentionally treated as unknown.
+- Multichannel classification has a five-second hold to avoid switching during short gaps; overall digital silence returns the engine to idle.
+
+A mono source, including Center-only dialogue, remains on the uncompressed PCM route. The manual **DTS**, **AC-3**, and **PCM** modes remain available. Auto mode stops the previous WASAPI output before switching formats. Explicitly enabling an upmix mode selects the encoder route for stereo content.
 
 ### Automatic S/PDIF Idle
 

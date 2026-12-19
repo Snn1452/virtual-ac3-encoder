@@ -32,7 +32,7 @@ struct Config
     if (customSafeFrames && safeFrames > 0)
       return safeFrames;
 
-    const bool dts = (outputMode == "dts");
+    const bool dts = (outputMode == "dts" || outputMode == "auto");
     if (dts)
     {
       // DTS frames are 512 samples. WASAPI shared-mode capture operates on a 480-sample (10 ms) quantum.
@@ -63,8 +63,9 @@ struct Config
   // Optional stereo->5.1 upmix mode. "off" preserves the source channels and is the default;
   // "surround" applies the FFmpeg `surround` filter to stereo content. Multichannel input is
   // always mapped to the encoder channel layout without synthetic surround when Off is selected.
-  // Physical output format: "ac3" (Dolby Digital), "dts" (DTS Core), or "pcm" (stereo PCM).
-  std::string outputMode = "ac3";
+  // "auto" keeps front-only stereo uncompressed and switches to DTS Core for active multichannel content.
+  // Manual modes remain available: "dts", "ac3", and "pcm".
+  std::string outputMode = "auto";
   int64_t dtsBitRate = 1536000; // DTS Core: 1536000 (full-rate 1.5 Mbps) or 768000 (half-rate)
   std::string upmix = "off";
 };

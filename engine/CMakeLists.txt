@@ -82,6 +82,7 @@ add_executable(engine
   src/DeviceEnum.h
   src/WasapiCapture.cpp
   src/WasapiCapture.h
+  src/ChannelContentDetector.h
   src/WasapiPassthrough.cpp
   src/WasapiPcmOutput.cpp
   src/WasapiPassthrough.h
@@ -138,6 +139,7 @@ add_executable(unit_tests
   test/test_encoder.cpp
   test/test_upmix.cpp
   test/test_audio_activity.cpp
+  test/test_channel_content.cpp
 )
 target_include_directories(unit_tests PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/doctest"

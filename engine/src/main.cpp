@@ -355,12 +355,109 @@ int main(int argc, char** argv)
 
   struct AudioPipeline
   {
+    enum class Route { None, Pcm, Encoded };
+
     std::unique_ptr<WasapiCapture> capture;
     std::unique_ptr<RingBuffer> ring;
     std::unique_ptr<WasapiPassthrough> ac3Out;
     std::unique_ptr<WasapiPcmOutput> pcmOut;
+    std::array<float, 6> channelGains{{0, 0, 0, 0, 0, 0}};
+    Route activeRoute = Route::None;
+    std::chrono::steady_clock::time_point nextOutputRetry{};
     bool isPcm = false;
+    bool autoMode = false;
+    bool dtsMode = false;
     bool running = false;
+
+    bool StartSelectedOutput(const Config& c, Route route)
+    {
+      if (route == Route::None || !capture || !ring)
+        return route == Route::None;
+
+      ComPtr<IMMDevice> outDev;
+      EndpointInfo outInfo;
+      if (!ResolveOutput(c, outDev, outInfo))
+        return false;
+
+      const CaptureFormat& cf = capture->Format();
+      const uint32_t effectiveSafe = c.GetEffectiveSafeFrames();
+
+      if (route == Route::Pcm)
+      {
+        auto output = std::make_unique<WasapiPcmOutput>();
+        if (!output->Init(outDev.Get(), ring.get(), cf, effectiveSafe))
+          return false;
+        output->SetChannelGainsDb(channelGains);
+        if (!output->Start())
+        {
+          std::fprintf(stderr, "[Engine] PCM output start failed\n");
+          return false;
+        }
+        pcmOut = std::move(output);
+        isPcm = true;
+        activeRoute = Route::Pcm;
+        std::printf("[AutoMode] active route: uncompressed stereo PCM\n");
+        return true;
+      }
+
+      auto output = std::make_unique<WasapiPassthrough>();
+      WasapiPassthrough::Params pp;
+      pp.codec = dtsMode ? SpdifEncoder::Codec::DTS : SpdifEncoder::Codec::AC3;
+      pp.bitRate = c.bitRate;
+      pp.dtsBitRate = c.dtsBitRate;
+      pp.safeFrames = effectiveSafe;
+      if (c.upmix == "always")
+        pp.upmix = SpdifEncoder::Upmix::Always;
+      else if (c.upmix == "always_front" || c.upmix == "always_3.1")
+        pp.upmix = SpdifEncoder::Upmix::AlwaysFront;
+      else if (c.upmix == "front" || c.upmix == "3.1" || c.upmix == "frontstage" || c.upmix == "center_lfe")
+        pp.upmix = SpdifEncoder::Upmix::FrontStage;
+      else if (c.upmix == "3.0" || c.upmix == "front30")
+        pp.upmix = SpdifEncoder::Upmix::Front30;
+      else if (c.upmix == "2.1" || c.upmix == "stereo_sub")
+        pp.upmix = SpdifEncoder::Upmix::StereoSub21;
+      else if (c.upmix == "surround" || c.upmix == "dynamic")
+        pp.upmix = SpdifEncoder::Upmix::Surround;
+      else
+        pp.upmix = SpdifEncoder::Upmix::Off;
+
+      if (!output->Init(outDev.Get(), ring.get(), cf, pp))
+        return false;
+      output->SetChannelGainsDb(channelGains);
+      if (!output->Start())
+      {
+        std::fprintf(stderr, "[Engine] DTS/AC-3 passthrough start failed\n");
+        return false;
+      }
+
+      ac3Out = std::move(output);
+      isPcm = false;
+      activeRoute = Route::Encoded;
+      std::printf("[AutoMode] active route: %s 5.1 bitstream\n", dtsMode ? "DTS" : "Dolby Digital");
+      return true;
+    }
+
+    void StopSelectedOutput()
+    {
+      if (activeRoute == Route::Pcm && pcmOut)
+      {
+        pcmOut->Stop();
+        pcmOut.reset();
+      }
+      else if (activeRoute == Route::Encoded && ac3Out)
+      {
+        ac3Out->Stop();
+        ac3Out.reset();
+      }
+      else
+      {
+        pcmOut.reset();
+        ac3Out.reset();
+      }
+
+      activeRoute = Route::None;
+      isPcm = false;
+    }
 
     bool Start(const Config& c)
     {
@@ -368,94 +465,143 @@ int main(int argc, char** argv)
 
       ComPtr<IMMDevice> inDev;
       EndpointInfo inInfo;
-      if (!ResolveCapture(c, inDev, inInfo)) return false;
+      if (!ResolveCapture(c, inDev, inInfo))
+        return false;
       std::printf("Input   : %s %s\n", Narrow(inInfo.name.c_str()).c_str(),
                   c.loopback ? "(loopback)" : "(capture)");
 
-      ComPtr<IMMDevice> outDev;
+      ComPtr<IMMDevice> outProbe;
       EndpointInfo outInfo;
-      if (!ResolveOutput(c, outDev, outInfo)) return false;
+      if (!ResolveOutput(c, outProbe, outInfo))
+        return false;
       std::printf("Output  : %s %s\n", Narrow(outInfo.name.c_str()).c_str(), outInfo.isSpdif ? "[SPDIF]" : "");
+
+      autoMode = (c.outputMode == "auto" || c.outputMode == "auto-ac3");
+      dtsMode = (c.outputMode == "dts" || c.outputMode == "auto");
+      const bool manualPcm = (c.outputMode == "pcm");
+      const bool encodedOutput = dtsMode || c.outputMode == "ac3" || c.outputMode == "auto-ac3";
+      if (!autoMode && !manualPcm && !encodedOutput)
+      {
+        std::fprintf(stderr, "[Engine] unsupported output_mode '%s'\n", c.outputMode.c_str());
+        return false;
+      }
 
       const REFERENCE_TIME capBufferHns =
           (c.latencyMode == "relaxed" || c.latencyMode == "safe") ? 200000 : 100000;
       capture = std::make_unique<WasapiCapture>();
-      if (!capture->Init(inDev.Get(), c.loopback, capBufferHns)) return false;
+      if (!capture->Init(inDev.Get(), c.loopback, capBufferHns))
+        return false;
 
       const CaptureFormat& cf = capture->Format();
       const size_t ringBytes = static_cast<size_t>(8) * 1536 * cf.bytesPerFrame();
       ring = std::make_unique<RingBuffer>(ringBytes);
       capture->SetRing(ring.get());
 
-      isPcm = (c.outputMode == "pcm");
-      const bool dtsMode = (c.outputMode == "dts");
       const uint32_t effectiveSafe = c.GetEffectiveSafeFrames();
-      std::printf("Mode    : %s\n", isPcm ? "PCM Stereo" : (dtsMode ? "DTS 5.1" : "AC3 5.1"));
+      std::printf("Mode    : %s\n", autoMode
+          ? (dtsMode ? "AUTO (PCM Stereo / DTS 5.1)" : "AUTO (PCM Stereo / AC3 5.1)")
+          : (manualPcm ? "PCM Stereo" : (dtsMode ? "DTS 5.1" : "AC3 5.1")));
       std::printf("Latency : %s (safeFrames = %u, ~%.1f ms)\n", c.latencyMode.c_str(),
                   effectiveSafe, 1000.0 * effectiveSafe / cf.sampleRate);
 
       if (!capture->Start())
       {
         std::fprintf(stderr, "capture start failed\n");
+        capture.reset();
+        ring.reset();
         return false;
       }
 
-      if (isPcm)
-      {
-        pcmOut = std::make_unique<WasapiPcmOutput>();
-        if (!pcmOut->Init(outDev.Get(), ring.get(), cf, effectiveSafe)) { capture->Stop(); return false; }
-        if (!pcmOut->Start()) { std::fprintf(stderr, "PCM output start failed\n"); capture->Stop(); return false; }
-      }
-      else
-      {
-        ac3Out = std::make_unique<WasapiPassthrough>();
-        WasapiPassthrough::Params pp;
-        pp.codec = dtsMode ? SpdifEncoder::Codec::DTS : SpdifEncoder::Codec::AC3;
-        pp.bitRate = c.bitRate;
-        pp.dtsBitRate = c.dtsBitRate;
-        pp.safeFrames = effectiveSafe;
-        if (c.upmix == "always")
-          pp.upmix = SpdifEncoder::Upmix::Always;
-        else if (c.upmix == "always_front" || c.upmix == "always_3.1")
-          pp.upmix = SpdifEncoder::Upmix::AlwaysFront;
-        else if (c.upmix == "front" || c.upmix == "3.1" || c.upmix == "frontstage" || c.upmix == "center_lfe")
-          pp.upmix = SpdifEncoder::Upmix::FrontStage;
-        else if (c.upmix == "3.0" || c.upmix == "front30")
-          pp.upmix = SpdifEncoder::Upmix::Front30;
-        else if (c.upmix == "2.1" || c.upmix == "stereo_sub")
-          pp.upmix = SpdifEncoder::Upmix::StereoSub21;
-        else if (c.upmix == "surround" || c.upmix == "dynamic")
-          pp.upmix = SpdifEncoder::Upmix::Surround;
-        else
-          pp.upmix = SpdifEncoder::Upmix::Off;
-
-        if (!ac3Out->Init(outDev.Get(), ring.get(), cf, pp)) { capture->Stop(); return false; }
-        if (!ac3Out->Start()) { std::fprintf(stderr, "AC3/DTS passthrough start failed\n"); capture->Stop(); return false; }
-      }
-
       running = true;
+      activeRoute = Route::None;
+      nextOutputRetry = std::chrono::steady_clock::now();
+      if (autoMode)
+      {
+        std::printf("[AutoMode] waiting for PCM activity and per-channel content detection.\n");
+        return true;
+      }
+
+      const Route route = manualPcm ? Route::Pcm : Route::Encoded;
+      if (!StartSelectedOutput(c, route))
+      {
+        Stop();
+        return false;
+      }
       return true;
+    }
+
+    void UpdateAutoOutput(const Config& c)
+    {
+      if (!running || !autoMode || !capture || !ring)
+        return;
+
+      Route desiredRoute = Route::None;
+      if (capture->IsAudioActive())
+      {
+        // Explicit upmix settings intentionally use the encoder even for stereo input.
+        const bool upmixRequested = c.upmix != "off";
+        desiredRoute = (capture->IsMultichannelActive() || upmixRequested) ? Route::Encoded : Route::Pcm;
+      }
+
+      if (desiredRoute == activeRoute)
+      {
+        if (desiredRoute == Route::None)
+          ring->Clear();
+        return;
+      }
+
+      if (desiredRoute == Route::None)
+      {
+        StopSelectedOutput();
+        ring->Clear();
+        nextOutputRetry = std::chrono::steady_clock::now();
+        std::printf("[AutoMode] no active PCM; digital output idle.\n");
+        return;
+      }
+
+      if (std::chrono::steady_clock::now() < nextOutputRetry)
+        return;
+
+      const bool switchingFromActive = activeRoute != Route::None;
+      StopSelectedOutput();
+      if (switchingFromActive)
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+
+      if (!StartSelectedOutput(c, desiredRoute))
+      {
+        std::fprintf(stderr, "[AutoMode] could not start %s output; retrying shortly.\n",
+                     desiredRoute == Route::Pcm ? "PCM" : (dtsMode ? "DTS" : "AC-3"));
+        ring->Clear();
+        nextOutputRetry = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+      }
     }
 
     void Stop()
     {
-      if (!running) return;
-      if (capture) { capture->Stop(); capture.reset(); }
-      if (isPcm && pcmOut) { pcmOut->Stop(); pcmOut.reset(); }
-      if (ac3Out) { ac3Out->Stop(); ac3Out.reset(); }
+      const bool hadOutput = activeRoute != Route::None;
+      StopSelectedOutput();
+      if (capture)
+      {
+        capture->Stop();
+        capture.reset();
+      }
       ring.reset();
       running = false;
-      // Allow audio hardware state to settle out of exclusive mode before reopening
-      std::this_thread::sleep_for(std::chrono::milliseconds(40));
+      autoMode = false;
+      dtsMode = false;
+      if (hadOutput)
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
     }
 
     void SetChannelGainsDb(const std::array<float, 6>& gains)
     {
-      if (isPcm && pcmOut) pcmOut->SetChannelGainsDb(gains);
-      else if (ac3Out) ac3Out->SetChannelGainsDb(gains);
+      channelGains = gains;
+      if (activeRoute == Route::Pcm && pcmOut)
+        pcmOut->SetChannelGainsDb(gains);
+      else if (activeRoute == Route::Encoded && ac3Out)
+        ac3Out->SetChannelGainsDb(gains);
     }
   };
-
   timeBeginPeriod(1);
   AudioPipeline pipeline;
   if (!pipeline.Start(cfg))
@@ -477,6 +623,7 @@ int main(int argc, char** argv)
   while (!g_stop.load())
   {
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    pipeline.UpdateAutoOutput(cfg);
     RuntimeControlState control;
     if (LoadRuntimeControlState(controlPath, control))
     {

@@ -57,6 +57,12 @@ bool InitFor(SpdifEncoder& enc, int channels, AVSampleFormat fmt, int rate = 480
 
 } // namespace
 
+TEST_CASE("default audio configuration does not synthesize surround channels")
+{
+  const Config config;
+  CHECK(config.upmix == "off");
+}
+
 TEST_CASE("init: 5.1 float")
 {
   SpdifEncoder enc;

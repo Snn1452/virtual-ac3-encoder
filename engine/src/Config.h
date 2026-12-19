@@ -60,11 +60,11 @@ struct Config
     return 1536;
   }
 
-  // Stereo->5.1 upmix mode for <=2ch input: "off" (swr default) or "surround"
-  // (FFmpeg `surround` FFT upmix). Multichannel input is always downmixed to 5.1.
-  // Default "surround": this tool targets a 5.1 optical path, so stereo sources use all speakers.
+  // Optional stereo->5.1 upmix mode. "off" preserves the source channels and is the default;
+  // "surround" applies the FFmpeg `surround` filter to stereo content. Multichannel input is
+  // always mapped to the encoder channel layout without synthetic surround when Off is selected.
   // Physical output format: "ac3" (Dolby Digital), "dts" (DTS Core), or "pcm" (stereo PCM).
   std::string outputMode = "ac3";
   int64_t dtsBitRate = 1536000; // DTS Core: 1536000 (full-rate 1.5 Mbps) or 768000 (half-rate)
-  std::string upmix = "surround";
+  std::string upmix = "off";
 };

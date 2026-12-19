@@ -88,7 +88,7 @@ int g_outputMode = 0; // 0=DTS 5.1, 1=AC3 5.1, 2=PCM Stereo
 int g_dtsBitrate = 0; // 0=Full 1536k, 1=Half 768k
 int g_ac3Bitrate = 0; // 0=640k, 1=448k
 int g_latencyPreset = 2; // 0=Extreme, 1=Fast, 2=Balanced, 3=Safe, 4=Relaxed
-int g_upmixMode = 0; // 0=Dynamic Surround (Auto), 1=Always Surround, 2=Off
+int g_upmixMode = 6; // default: preserve source channels, no upmix
 bool g_loopback = true;
 bool g_outAutoSpdif = true;
 int  g_reloadId = 1;
@@ -485,7 +485,8 @@ void LoadConfiguration() {
     else if (up == "2.1" || up == "stereo_sub") g_upmixMode = 3;
     else if (up == "3.0" || up == "front30") g_upmixMode = 2;
     else if (up == "front" || up == "3.1" || up == "frontstage" || up == "center_lfe") g_upmixMode = 1;
-    else g_upmixMode = 0; // dynamic surround (or legacy "surround")
+    else if (up == "dynamic" || up == "surround") g_upmixMode = 0;
+    else g_upmixMode = 6; // missing/unknown setting defaults to source-preserving Off
 
     // Read control gains
     std::ifstream in{std::filesystem::path(g_controlPath)};
@@ -998,12 +999,24 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR pCmdLine, int) {
                      ImGuiWindowFlags_NoBringToFrontOnFocus);
 
         // --- 1. Master Power Bar ---
+        const MeterSharedState* meterState = g_meterMem.IsOpen() ? g_meterMem.Get() : nullptr;
+        const bool isTransmitting = isRunning &&
+            (g_outputMode == 2 || (meterState && meterState->active != 0));
         ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f);
         if (isRunning) {
-            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.12f, 0.65f, 0.40f, 1.0f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.15f, 0.75f, 0.45f, 1.0f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.10f, 0.55f, 0.35f, 1.0f));
-            if (ImGui::Button("[ ACTIVE: ENCODING TO S/PDIF ]  (Click to Disable & Release Port)", ImVec2(-1, 38))) {
+            if (isTransmitting) {
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.12f, 0.65f, 0.40f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.15f, 0.75f, 0.45f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.10f, 0.55f, 0.35f, 1.0f));
+            } else {
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.32f, 0.42f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.25f, 0.40f, 0.52f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.16f, 0.27f, 0.36f, 1.0f));
+            }
+            const char* powerLabel = isTransmitting
+                ? "[ ACTIVE: ENCODING TO S/PDIF ]  (Click to Disable & Release Port)"
+                : "[ ARMED: WAITING FOR AUDIO ]  (Click to Disable & Release Port)";
+            if (ImGui::Button(powerLabel, ImVec2(-1, 38))) {
                 g_engineEnabled = false;
                 StopEngine();
             }
@@ -1166,11 +1179,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR pCmdLine, int) {
                 "Stereo + Sub 2.1 (Front L/R + Subwoofer / LFE, Center & Rears Silent)",
                 "Always Surround 5.1 (Forced 5.1 on All Audio)",
                 "Always Front Stage 3.1 (Forced 3.1 on All Audio - Rears Silent)",
-                "Off (Pure Stereo 2.0: Front L/R Only, Center & Sub Silent)"
+                "Off (No Upmix: Preserve Source Channels)"
             };
             if (ImGui::Combo("Stereo Upmix", &g_upmixMode, upmixes, IM_ARRAYSIZE(upmixes))) {
                 TriggerApplySettings();
             }
+            ImGui::TextDisabled("Off disables generated surround channels only; the selected DTS/AC-3 bitstream remains active while audio is present.");
 
             ImGui::Spacing();
             const char* activeModeStr = (g_outputMode == 0) ? "DTS 5.1" : ((g_outputMode == 1) ? "Dolby Digital (AC3)" : "PCM Stereo");

@@ -14,6 +14,7 @@ A real-time Windows 10/11 software implementation of **Dolby Digital Live (DDL)*
 | Feature | Details |
 | :--- | :--- |
 | **Multi-Format Digital Output** | **DTS Core 5.1** (`1536 kbps` full-rate / `768 kbps` half-rate), **Dolby Digital AC-3 5.1** (`640 kbps` / `448 kbps`), and **PCM Stereo 2.0** over **Toslink Optical (S/PDIF)** or **HDMI ARC**. |
+| **Automatic Bitstream Idle** | Starts DTS/AC-3 only when audible PCM arrives; stops the IEC 61937 stream after `750 ms` of digital silence and restarts automatically with a short receiver-lock pre-roll. |
 | **Smart Multi-Layout Upmixing (`5.1` / `3.1` / `3.0` / `2.1`)** | **Dynamic Surround 5.1** (auto-detects stereo inside 5.1 streams and upmixes to all 6 speakers while passing true discrete 5.1 untouched), **Front Stage 3.1** (`FL+FR+C+LFE`), **Front Stage 3.0** (`FL+FR+C`, ideal for 3.0 HDMI ARC soundbars), **Stereo + Sub 2.1** (`FL+FR+LFE`), **Always 5.1 / 3.1**, or **Off**. |
 | **Dolby Control Center (DX11 GUI)** | Hardware-accelerated **Dear ImGui + DirectX 11** dark studio UI with **60 FPS 6-channel VU meters** (peak hold + dB readouts), per-speaker level trims (`-60 dB` to `0 dB` + mute), live hot-reload (zero audio interruption when changing modes/trims), and system tray integration. |
 | **5-Tier Latency Presets** | **Extreme** (`~3 ms`), **Fast** (`~7 ms`), **Balanced** (`~12 ms`, default), **Safe** (`~20 ms`), and **Relaxed** (`~35 ms`), backed by a lock-free SPSC ring buffer and master-clock drift compensation. |
@@ -99,7 +100,7 @@ flowchart TD
 1. Download and install **[VB-CABLE](https://vb-audio.com/Cable/)**.
 2. Open **Windows Sound Settings (`mmsys.cpl`)**:
    - Set **CABLE Input (VB-Audio Virtual Cable)** as your **Default Playback Device**.
-   - *(Optional)* Select **CABLE Input** -> **Configure** -> **5.1 Surround** (or leave as Stereo and let **Dynamic Surround 5.1** / **Front Stage 3.1** upmix automatically).
+   - Select **CABLE Input** -> **Configure** -> **5.1 Surround** so games and applications are offered a standard 5.1 speaker layout. Upmix is off by default; stereo sources remain stereo in the front channels.
 3. Connect your PC's **Optical (S/PDIF / Toslink)** port to your AV receiver or soundbar.
 
 ### 2. Install Dolby Control Center
@@ -117,16 +118,22 @@ Download the latest release from **[Releases](https://github.com/PatalJunior/vir
 - **PCM Stereo 2.0**: Uncompressed stereo pass-through over WASAPI shared mode.
 
 ### Stereo Upmix & Speaker Layout Modes
-- **Dynamic Surround 5.1 (Default)**: Automatically detects whether the audio playing is stereo (music, YouTube, stereo games, Discord) or discrete 5.1 (movies, surround games). Stereo sources are upmixed across all 5.1 speakers; true 5.1 sources (including Center-only dialogue) pass through untouched with a 3-second hold window.
+- **Dynamic Surround 5.1**: Optional mode that detects stereo content inside multichannel streams and applies the FFmpeg `surround` filter; true 5.1 sources pass through untouched.
 - **Front Stage 3.1 (Home Theater Recommended)**: Dynamically steers vocals to the **Center** speaker and deep bass to the **Subwoofer (LFE)** while keeping rear surrounds completely silent.
 - **Front Stage 3.0 (HDMI ARC / Soundbar)**: Dynamically steers vocals to the **Center** speaker alongside **Front Left & Right** while keeping both Subwoofer (LFE) and rear surrounds silent — ideal for 3.0 soundbars and LCR setups without a dedicated subwoofer.
 - **Stereo + Sub 2.1 (Bookshelf + Subwoofer)**: Extracts low-frequency bass (`< 140 Hz`) to the **Subwoofer (LFE)** while folding centered vocals back into **Front Left & Right** and keeping Center and rear surrounds silent.
 - **Always Surround 5.1 / Always Front Stage 3.1**: Forces upmixing unconditionally on all inputs.
-- **Off**: Pure 1:1 channel mapping with no upmix filter.
+- **Off (Default)**: No generated surround channels; preserves source channel content. The selected DTS/AC-3 transport remains multichannel while audio is present.
+
+### Automatic S/PDIF Idle
+
+The engine remains armed while its PCM input is silent, but it does not start the exclusive IEC 61937 render stream until audio rises above the digital-silence floor (approximately **-90 dBFS**). While transmitting, short pauses are bridged; after **750 ms** of continuous digital silence the WASAPI stream is stopped, so the receiver no longer sees a continuous DTS/AC-3 carrier. When audio returns, the input ring is re-primed and approximately **64 ms** of encoded silence is sent first to let the receiver reacquire the bitstream before program audio resumes.
+
+This idle gate is independent of **Stereo Upmix**: **Off** disables generated surround channels, not the selected DTS/AC-3 encoder.
 
 ### Speaker Level Trims & Master Release
 - **6-Speaker Trims (`FL`, `FR`, `C`, `LFE`, `SL`, `SR`)**: Adjust any speaker from `-60 dB` to `0 dB` or toggle **Mute** in real time while audio is playing.
-- **Master Power Button**: Click `[ ACTIVE: ENCODING TO S/PDIF ]` at the top of the window (or via the system tray icon) to immediately stop encoding and release exclusive ownership of the optical port.
+- **Master Power Button**: The Control Center shows `ACTIVE` while an IEC 61937 stream is transmitting and `ARMED` while waiting for audio. Click the button (or use the system tray) to stop the engine and release exclusive ownership of the optical port.
 
 ---
 

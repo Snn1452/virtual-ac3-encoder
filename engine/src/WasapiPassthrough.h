@@ -8,6 +8,7 @@
 // trimmed to bound latency; underruns emit AC3 silence so the receiver stays locked.
 #pragma once
 
+#include "AudioActivityDetector.h"
 #include "ComUtil.h"
 #include "MeterSharedState.h"
 #include "RingBuffer.h"
@@ -31,6 +32,7 @@ public:
     int64_t  bitRate = 640000;
     int64_t  dtsBitRate = 1536000;
     uint32_t safeFrames = 1536;    // target excess frames kept buffered (latency vs. safety)
+    uint32_t silenceTimeoutMs = AudioActivityDetector::kDefaultSilenceTimeoutMs;
     SpdifEncoder::Upmix upmix = SpdifEncoder::Upmix::Off;
     bool     upmixSurround = false; // legacy compatibility flag (mapped to upmix if true)
   };
@@ -54,7 +56,10 @@ public:
 
 private:
   bool InitExclusive(int rate);
-  bool EncodeIntoBuffer(BYTE* out); // fills one full WASAPI buffer with bursts (+ stuffing); returns true if non-underrun
+  bool EncodeIntoBuffer(BYTE* out, bool& shouldStop);
+  bool StartOutput();
+  void StopOutput();
+  void SetMeterActive(bool active);
   void ThreadProc();
 
   ComPtr<IMMDevice>          dev_;
@@ -67,6 +72,7 @@ private:
   Params         params_;
 
   SpdifEncoder   enc_;
+  AudioActivityDetector activity_;
   int            framesPerPacket_ = 1536;
   size_t         burstBytes_ = 0;
   static constexpr size_t kMaxBurstBytes = SpdifEncoder::kMaxBytesPerPacket; // AC3 capacity; also fits DTS
@@ -84,6 +90,7 @@ private:
   uint32_t cycle_ = 0;
   uint32_t minAvail_ = 0xFFFFFFFFu;
   bool     primed_ = false;
+  uint32_t startupPrerollBurstsRemaining_ = 0;
 
   std::vector<uint8_t> staging_; // one packet of capture frames
   std::vector<uint8_t> silence_; // same, zeroed

@@ -5,7 +5,9 @@
 #include <ks.h>
 #include <ksmedia.h>
 #include <avrt.h>
+#include <algorithm>
 #include <cstdio>
+#include <cstring>
 
 extern "C" {
 #include <libavutil/channel_layout.h>
@@ -117,6 +119,7 @@ bool WasapiPassthrough::Init(IMMDevice* dev, RingBuffer* ring, const CaptureForm
   capFmt_ = capFmt;
   params_ = p;
   capBytesPerFrame_ = capFmt.bytesPerFrame();
+  activity_.Configure(capFmt.sampleRate, params_.silenceTimeoutMs);
 
   const int rate = static_cast<int>(capFmt.sampleRate);
   if (params_.codec == SpdifEncoder::Codec::DTS && rate != 48000)
@@ -286,42 +289,43 @@ bool WasapiPassthrough::InitExclusive(int rate)
   return true;
 }
 
-bool WasapiPassthrough::EncodeIntoBuffer(BYTE* out)
+bool WasapiPassthrough::EncodeIntoBuffer(BYTE* out, bool& shouldStop)
 {
   const size_t pktBytes = staging_.size();
   const uint32_t required = static_cast<uint32_t>(burstsPerCycle_) * framesPerPacket_;
   const uint32_t primeTargetFrames = required + params_.safeFrames;
   const size_t primeTargetBytes = static_cast<size_t>(primeTargetFrames) * capBytesPerFrame_;
 
-  // Pre-roll priming: do not begin consuming real audio until the ring buffer has
-  // accumulated safeFrames of cushion. This completely eliminates micro-starvation
-  // caused by mismatched chunk boundaries (e.g. WASAPI 480-sample loopback vs 512-sample DTS).
-  if (!primed_)
-  {
-    if (ring_->BytesAvailable() >= primeTargetBytes)
-    {
-      primed_ = true;
-    }
-  }
+  if (!primed_ && ring_->BytesAvailable() >= primeTargetBytes)
+    primed_ = true;
 
   size_t outOff = 0;
-  bool hadAudio = false;
+  bool hadInput = false;
   for (int b = 0; b < burstsPerCycle_; ++b)
   {
-    const uint8_t* in;
-    if (primed_ && ring_->BytesAvailable() >= pktBytes)
+    const uint8_t* in = nullptr;
+    const bool isPreroll = startupPrerollBurstsRemaining_ > 0;
+    if (isPreroll)
+    {
+      in = silence_.data();
+      --startupPrerollBurstsRemaining_;
+    }
+    else if (primed_ && ring_->BytesAvailable() >= pktBytes)
     {
       ring_->Read(staging_.data(), pktBytes);
       in = staging_.data();
-      hadAudio = true;
+      hadInput = true;
     }
     else
     {
-      // If the buffer underruns, reset primed state only if the ring buffer is completely starved.
       if (ring_->BytesAvailable() == 0)
         primed_ = false;
-      in = silence_.data(); // underrun: emit AC3/DTS silence, leave the ring to refill
+      in = silence_.data();
     }
+
+    if (!isPreroll)
+      activity_.Observe(in, static_cast<size_t>(framesPerPacket_), capFmt_.channels,
+                        capFmt_.bits, capFmt_.isFloat);
 
     const size_t slotBytes = burstBytes_;
     const int n = enc_.EncodePacket(in, burst_.data(), static_cast<int>(burst_.size()));
@@ -335,7 +339,6 @@ bool WasapiPassthrough::EncodeIntoBuffer(BYTE* out)
           n, static_cast<unsigned long long>(slotBytes));
         ++mismatchLogs;
       }
-      // A missing or incorrectly sized burst must not corrupt the carrier alignment.
       std::memset(burst_.data(), 0, slotBytes);
     }
     std::memcpy(out + outOff, burst_.data(), slotBytes);
@@ -344,55 +347,159 @@ bool WasapiPassthrough::EncodeIntoBuffer(BYTE* out)
 
   const size_t totalBytes = static_cast<size_t>(bufferFrames_) * kCarrierBytesPerFrame;
   if (outOff < totalBytes)
-    std::memset(out + outOff, 0, totalBytes - outOff); // inter-burst stuffing
-  return hadAudio;
+    std::memset(out + outOff, 0, totalBytes - outOff);
+
+  shouldStop = !activity_.IsActive();
+  return hadInput;
+}
+
+void WasapiPassthrough::SetMeterActive(bool active)
+{
+  if (!sharedMem_.IsOpen())
+    return;
+
+  MeterSharedState* ms = sharedMem_.Get();
+  if (!ms)
+    return;
+
+  ms->active = active ? 1u : 0u;
+  ms->sampleRate = static_cast<uint32_t>(capFmt_.sampleRate);
+  ms->channels = 6;
+  ms->isDts = (params_.codec == SpdifEncoder::Codec::DTS ? 1u : 0u);
+  ms->safeFrames = params_.safeFrames;
+  if (!active)
+  {
+    for (int i = 0; i < 6; ++i)
+    {
+      ms->peakLevels[i] = 0.0f;
+      ms->rmsLevels[i] = 0.0f;
+    }
+  }
+}
+
+bool WasapiPassthrough::StartOutput()
+{
+  if (!client_ || !render_)
+    return false;
+
+  const HRESULT resetHr = client_->Reset();
+  if (FAILED(resetHr))
+  {
+    std::fprintf(stderr, "[WasapiPassthrough] Reset before stream start failed: %s\n",
+                 HrStr(resetHr).c_str());
+    return false;
+  }
+
+  cycle_ = 0;
+  minAvail_ = 0xFFFFFFFFu;
+  primed_ = false;
+  activity_.Reset();
+
+  if (!AudioActivityDetector::HasSignal(staging_.data(), static_cast<size_t>(framesPerPacket_),
+                                        capFmt_.channels, capFmt_.bits, capFmt_.isFloat))
+    return false;
+  activity_.Observe(staging_.data(), static_cast<size_t>(framesPerPacket_),
+                    capFmt_.channels, capFmt_.bits, capFmt_.isFloat);
+
+  constexpr uint32_t kReceiverLockPrerollMs = 64;
+  const uint64_t prerollFrames =
+      (static_cast<uint64_t>(capFmt_.sampleRate) * kReceiverLockPrerollMs + 999u) / 1000u;
+  startupPrerollBurstsRemaining_ = static_cast<uint32_t>(
+      std::max<uint64_t>(1, (prerollFrames + static_cast<uint64_t>(framesPerPacket_) - 1) /
+                               static_cast<uint64_t>(framesPerPacket_)));
+
+  BYTE* out = nullptr;
+  HRESULT hr = render_->GetBuffer(bufferFrames_, &out);
+  if (FAILED(hr) || !out)
+  {
+    std::fprintf(stderr, "[WasapiPassthrough] initial GetBuffer failed: %s\n", HrStr(hr).c_str());
+    startupPrerollBurstsRemaining_ = 0;
+    client_->Reset();
+    return false;
+  }
+
+  bool shouldStop = false;
+  EncodeIntoBuffer(out, shouldStop);
+  hr = render_->ReleaseBuffer(bufferFrames_, 0);
+  if (FAILED(hr))
+  {
+    std::fprintf(stderr, "[WasapiPassthrough] initial ReleaseBuffer failed: %s\n", HrStr(hr).c_str());
+    startupPrerollBurstsRemaining_ = 0;
+    client_->Reset();
+    return false;
+  }
+
+  if (!activity_.IsActive() || shouldStop)
+  {
+    startupPrerollBurstsRemaining_ = 0;
+    client_->Reset();
+    return false;
+  }
+
+  hr = client_->Start();
+  if (FAILED(hr))
+  {
+    std::fprintf(stderr, "[WasapiPassthrough] client Start failed: %s\n", HrStr(hr).c_str());
+    startupPrerollBurstsRemaining_ = 0;
+    client_->Reset();
+    return false;
+  }
+
+  SetMeterActive(true);
+  if (sharedMem_.IsOpen())
+  {
+    MeterSharedState* ms = sharedMem_.Get();
+    if (ms)
+      ++ms->frameCounter;
+  }
+
+  std::printf("[WasapiPassthrough] audible input detected; %s stream started (64 ms receiver pre-roll).\n",
+              params_.codec == SpdifEncoder::Codec::DTS ? "DTS" : "AC-3");
+  return true;
+}
+
+void WasapiPassthrough::StopOutput()
+{
+  if (client_)
+  {
+    const HRESULT stopHr = client_->Stop();
+    if (FAILED(stopHr))
+      std::fprintf(stderr, "[WasapiPassthrough] client Stop failed: %s\n", HrStr(stopHr).c_str());
+
+    const HRESULT resetHr = client_->Reset();
+    if (FAILED(resetHr))
+      std::fprintf(stderr, "[WasapiPassthrough] client Reset after idle failed: %s\n", HrStr(resetHr).c_str());
+  }
+
+  startupPrerollBurstsRemaining_ = 0;
+  primed_ = false;
+  cycle_ = 0;
+  minAvail_ = 0xFFFFFFFFu;
+  activity_.Reset();
+  SetMeterActive(false);
 }
 
 bool WasapiPassthrough::Start()
 {
   if (running_.exchange(true))
     return true;
+  if (!client_ || !render_ || !dataEvent_ || !stopEvent_)
+  {
+    running_.store(false);
+    std::fprintf(stderr, "[WasapiPassthrough] Start requested before successful Init\n");
+    return false;
+  }
+
   ResetEvent(stopEvent_);
   cycle_ = 0;
   minAvail_ = 0xFFFFFFFFu;
   primed_ = false;
+  startupPrerollBurstsRemaining_ = 0;
+  activity_.Reset();
+  SetMeterActive(false);
 
-  // Pre-fill the first buffer (primes the encoder and avoids an initial underrun) before Start.
-  BYTE* out = nullptr;
-  if (SUCCEEDED(render_->GetBuffer(bufferFrames_, &out)))
-  {
-    const bool hadAudio = EncodeIntoBuffer(out);
-    render_->ReleaseBuffer(bufferFrames_, 0);
-
-    if (sharedMem_.IsOpen())
-    {
-      MeterSharedState* ms = sharedMem_.Get();
-      if (ms)
-      {
-        if (hadAudio)
-        {
-          enc_.GetChannelLevels(ms->peakLevels, ms->rmsLevels);
-        }
-        ms->active = 1;
-        ms->frameCounter++;
-      }
-    }
-  }
-
-  HR_FAIL(client_->Start(), "client Start");
-  if (sharedMem_.IsOpen())
-  {
-    MeterSharedState* ms = sharedMem_.Get();
-    if (ms)
-    {
-      ms->active = 1;
-      ms->sampleRate = static_cast<uint32_t>(capFmt_.sampleRate);
-      ms->channels = 6;
-      ms->isDts = (params_.codec == SpdifEncoder::Codec::DTS ? 1 : 0);
-      ms->safeFrames = params_.safeFrames;
-    }
-  }
   thread_ = std::thread(&WasapiPassthrough::ThreadProc, this);
+  std::printf("[WasapiPassthrough] armed; waiting for audible input before starting S/PDIF.\n");
   return true;
 }
 
@@ -400,22 +507,22 @@ void WasapiPassthrough::Stop()
 {
   if (!running_.exchange(false))
     return;
-  primed_ = false;
-  if (sharedMem_.IsOpen())
-  {
-    MeterSharedState* ms = sharedMem_.Get();
-    if (ms)
-    {
-      ms->active = 0;
-      for (int i = 0; i < 6; ++i) { ms->peakLevels[i] = 0.0f; ms->rmsLevels[i] = 0.0f; }
-    }
-  }
   if (stopEvent_) SetEvent(stopEvent_);
   if (thread_.joinable()) thread_.join();
-  if (client_) {
-    client_->Stop();
-    client_.Reset();
+
+  if (client_)
+  {
+    const HRESULT stopHr = client_->Stop();
+    if (FAILED(stopHr))
+      std::fprintf(stderr, "[WasapiPassthrough] client Stop during shutdown failed: %s\n",
+                   HrStr(stopHr).c_str());
+    const HRESULT resetHr = client_->Reset();
+    if (FAILED(resetHr))
+      std::fprintf(stderr, "[WasapiPassthrough] client Reset during shutdown failed: %s\n",
+                   HrStr(resetHr).c_str());
   }
+
+  SetMeterActive(false);
   render_.Reset();
   dev_.Reset();
   if (dataEvent_) { CloseHandle(dataEvent_); dataEvent_ = nullptr; }
@@ -427,12 +534,44 @@ void WasapiPassthrough::ThreadProc()
   DWORD taskIndex = 0;
   HANDLE mmcss = AvSetMmThreadCharacteristicsW(L"Pro Audio", &taskIndex);
 
+  const size_t packetBytes = staging_.size();
   const uint32_t required = static_cast<uint32_t>(burstsPerCycle_) * framesPerPacket_;
-  const uint32_t desired = required + params_.safeFrames;
+  const size_t primeTargetBytes =
+      static_cast<size_t>(required + params_.safeFrames) * capBytesPerFrame_;
   HANDLE waits[2] = { dataEvent_, stopEvent_ };
+  bool outputStarted = false;
 
   while (running_.load(std::memory_order_relaxed))
   {
+    if (!outputStarted)
+    {
+      bool foundAudio = false;
+      while (ring_->BytesAvailable() >= packetBytes)
+      {
+        if (ring_->Peek(staging_.data(), packetBytes) != packetBytes)
+          break;
+        if (AudioActivityDetector::HasSignal(staging_.data(), static_cast<size_t>(framesPerPacket_),
+                                             capFmt_.channels, capFmt_.bits, capFmt_.isFloat))
+        {
+          foundAudio = true;
+          break;
+        }
+        ring_->Discard(packetBytes);
+      }
+
+      if (foundAudio && ring_->BytesAvailable() >= primeTargetBytes)
+      {
+        outputStarted = StartOutput();
+        if (!outputStarted && WaitForSingleObject(stopEvent_, 50) == WAIT_OBJECT_0)
+          break;
+        continue;
+      }
+
+      if (WaitForSingleObject(stopEvent_, 5) == WAIT_OBJECT_0)
+        break;
+      continue;
+    }
+
     DWORD wr = WaitForMultipleObjects(2, waits, FALSE, 2000);
     if (wr == WAIT_OBJECT_0 + 1)
       break;
@@ -442,8 +581,6 @@ void WasapiPassthrough::ThreadProc()
       continue;
     }
 
-    // --- drift control (SoundPusher style with hysteresis & gentle step-trimming) ---
-    // Only apply drift trimming when the stream is actively playing audio (primed_).
     if (primed_)
     {
       const uint32_t avail =
@@ -451,17 +588,14 @@ void WasapiPassthrough::ThreadProc()
       if (avail < minAvail_)
         minAvail_ = avail;
 
-      // Evaluate drift over a ~2-second window (e.g. 64 cycles for AC3 @ 32ms, 192 cycles for DTS @ 10.6ms)
       const uint32_t driftCycles = (framesPerPacket_ <= 512) ? 192 : 64;
       if (cycle_++ % driftCycles == 0)
       {
-        // Only trim if the MINIMUM available buffer over the entire window has exceeded desired + hysteresis.
-        // This deadband ensures that normal OS thread scheduling jitter (+-3-5 ms) never causes an underrun.
         const uint32_t hysteresis = std::max<uint32_t>(static_cast<uint32_t>(framesPerPacket_) * 2, 1024u);
-        if (minAvail_ != 0xFFFFFFFFu && minAvail_ > desired + hysteresis)
+        if (minAvail_ != 0xFFFFFFFFu && minAvail_ > (required + params_.safeFrames) + hysteresis)
         {
-          const uint32_t excess = minAvail_ - (desired + hysteresis / 2);
-          const uint32_t maxTrim = framesPerPacket_ / 2; // Trim gently in small steps
+          const uint32_t excess = minAvail_ - ((required + params_.safeFrames) + hysteresis / 2);
+          const uint32_t maxTrim = framesPerPacket_ / 2;
           const uint32_t trim = std::min(excess, maxTrim);
           ring_->Discard(static_cast<size_t>(trim) * capBytesPerFrame_);
         }
@@ -476,28 +610,45 @@ void WasapiPassthrough::ThreadProc()
 
     BYTE* out = nullptr;
     HRESULT hr = render_->GetBuffer(bufferFrames_, &out);
-    if (FAILED(hr))
+    if (FAILED(hr) || !out)
     {
       std::fprintf(stderr, "[WasapiPassthrough] GetBuffer failed: %s\n", HrStr(hr).c_str());
       break;
     }
-    const bool hadAudio = EncodeIntoBuffer(out);
-    render_->ReleaseBuffer(bufferFrames_, 0);
+
+    bool shouldStop = false;
+    const bool hadInput = EncodeIntoBuffer(out, shouldStop);
+    hr = render_->ReleaseBuffer(bufferFrames_, 0);
+    if (FAILED(hr))
+    {
+      std::fprintf(stderr, "[WasapiPassthrough] ReleaseBuffer failed: %s\n", HrStr(hr).c_str());
+      break;
+    }
 
     if (sharedMem_.IsOpen())
     {
       MeterSharedState* ms = sharedMem_.Get();
       if (ms)
       {
-        if (hadAudio)
-        {
+        if (hadInput)
           enc_.GetChannelLevels(ms->peakLevels, ms->rmsLevels);
-        }
-        ms->active = 1;
-        ms->frameCounter++;
+        ++ms->frameCounter;
       }
     }
+
+    if (shouldStop)
+    {
+      StopOutput();
+      outputStarted = false;
+      std::printf("[WasapiPassthrough] no audible PCM for %u ms; S/PDIF bitstream stopped.\n",
+                  params_.silenceTimeoutMs);
+    }
   }
+
+  if (outputStarted)
+    StopOutput();
+  else
+    SetMeterActive(false);
 
   if (mmcss) AvRevertMmThreadCharacteristics(mmcss);
 }

@@ -1,7 +1,7 @@
 // ChannelContentDetector.h
 //
-// Shared-mode endpoint formats describe the endpoint mix, not an application's source
-// stream. Classify the actual speaker channels carrying meaningful PCM energy instead.
+// Shared-mode endpoint channel counts describe the endpoint mix, not the source
+// stream. Detect the number of channels carrying meaningful PCM energy instead.
 #pragma once
 
 #include "AudioActivityDetector.h"
@@ -11,13 +11,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <limits>
 
 class ChannelContentDetector
 {
 public:
   static constexpr uint32_t kDefaultMultichannelHoldMs = 5000;
-  static constexpr double kChannelRmsThreshold = 0.00012589254117941673; // -78 dBFS
+  static constexpr float kFloatChannelThreshold = AudioActivityDetector::kFloatThreshold;
+  static constexpr int16_t kInt16ChannelThreshold = AudioActivityDetector::kInt16Threshold;
+  static constexpr int32_t kInt32ChannelThreshold = AudioActivityDetector::kInt32Threshold;
 
   void Configure(unsigned channels, unsigned sampleRate, uint32_t channelMask,
                  unsigned bitsPerSample, bool isFloat,
@@ -28,14 +29,15 @@ public:
     channelMask_ = channelMask;
     bitsPerSample_ = bitsPerSample;
     isFloat_ = isFloat;
-
-    const uint64_t holdProduct = static_cast<uint64_t>(sampleRate_) * multichannelHoldMs;
+    const uint64_t holdProduct = static_cast<uint64_t>(sampleRate) * multichannelHoldMs;
     multichannelHoldFrames_ = std::max<uint64_t>(1, (holdProduct + 999u) / 1000u);
     multichannelFramesRemaining_ = 0;
 
-    unknownMultichannelLayout_ = channels_ > 2 &&
-        (channelMask_ == 0 || PopCount(channelMask_) != channels_ ||
-         (channelMask_ & (kFrontLeft | kFrontRight)) != (kFrontLeft | kFrontRight));
+    if (channels_ <= 2)
+      unknownMultichannelLayout_ = false;
+    else
+      unknownMultichannelLayout_ = channelMask_ == 0 ||
+          PopCount(channelMask_) != channels_ || (channelMask_ & 0x3u) != 0x3u;
 
     audioActivity_.Configure(sampleRate_, AudioActivityDetector::kDefaultSilenceTimeoutMs);
   }
@@ -57,7 +59,7 @@ public:
     if (channels_ <= 2)
       return;
 
-    if (unknownMultichannelLayout_ || HasMultichannelContent(interleaved, frames))
+    if (unknownMultichannelLayout_ || HasMoreThanTwoActiveChannels(interleaved, frames))
     {
       multichannelFramesRemaining_ = multichannelHoldFrames_;
       return;
@@ -77,11 +79,6 @@ public:
   }
 
 private:
-  static constexpr uint32_t kFrontLeft = 0x00000001u;
-  static constexpr uint32_t kFrontRight = 0x00000002u;
-  static constexpr uint32_t kFrontCenter = 0x00000004u;
-  static constexpr uint32_t kLowFrequency = 0x00000008u;
-
   static unsigned PopCount(uint32_t value) noexcept
   {
     unsigned count = 0;
@@ -93,89 +90,63 @@ private:
     return count;
   }
 
-  double ReadSample(const uint8_t* sample) const noexcept
+  bool SampleExceedsThreshold(const uint8_t* sample) const noexcept
   {
     if (isFloat_ && bitsPerSample_ == 32)
     {
       float value = 0.0f;
       std::memcpy(&value, sample, sizeof(value));
-      return std::isfinite(value) ? static_cast<double>(value) : 0.0;
+      return std::isfinite(value) && std::fabs(value) > kFloatChannelThreshold;
     }
     if (!isFloat_ && bitsPerSample_ == 16)
     {
       int16_t value = 0;
       std::memcpy(&value, sample, sizeof(value));
-      return static_cast<double>(value) / 32768.0;
+      return value >= kInt16ChannelThreshold || value <= -kInt16ChannelThreshold;
     }
     if (!isFloat_ && bitsPerSample_ == 32)
     {
       int32_t value = 0;
       std::memcpy(&value, sample, sizeof(value));
-      return static_cast<double>(value) / 2147483648.0;
+      return value >= kInt32ChannelThreshold || value <= -kInt32ChannelThreshold;
     }
-
-    // Unsupported formats must fail safe to multichannel rather than discard channels.
-    return std::numeric_limits<double>::quiet_NaN();
+    return true;
   }
 
-  bool IsChannelActive(const uint8_t* interleaved, size_t frames,
-                       unsigned channelIndex) const noexcept
+  bool HasMoreThanTwoActiveChannels(const uint8_t* interleaved, size_t frames) const noexcept
   {
     if (!interleaved || frames == 0)
       return false;
 
     const size_t bytesPerSample = bitsPerSample_ / 8;
-    if (bytesPerSample == 0 || channelIndex >= channels_)
+    if (bytesPerSample == 0)
       return true;
 
-    double sumSquares = 0.0;
-    for (size_t frame = 0; frame < frames; ++frame)
-    {
-      const size_t sampleIndex = frame * channels_ + channelIndex;
-      const double sample = ReadSample(interleaved + sampleIndex * bytesPerSample);
-      if (!std::isfinite(sample))
-        return true;
-      sumSquares += sample * sample;
-    }
-
-    const double rms = std::sqrt(sumSquares / static_cast<double>(frames));
-    return rms >= kChannelRmsThreshold;
-  }
-
-  bool HasMultichannelContent(const uint8_t* interleaved, size_t frames) const noexcept
-  {
-    if (!interleaved || frames == 0)
-      return false;
-
-    bool frontActive = false;
-    bool centerActive = false;
-    bool discreteOtherActive = false;
+    unsigned activeChannels = 0;
     unsigned channelIndex = 0;
-
-    // WAVEFORMATEXTENSIBLE stores channels in ascending speaker-bit order.
     for (unsigned bit = 0; bit < 32; ++bit)
     {
       const uint32_t speaker = 1u << bit;
       if ((channelMask_ & speaker) == 0)
         continue;
 
-      const bool active = IsChannelActive(interleaved, frames, channelIndex);
-      if (active)
+      bool active = false;
+      for (size_t frame = 0; frame < frames; ++frame)
       {
-        if (speaker == kFrontLeft || speaker == kFrontRight)
-          frontActive = true;
-        else if (speaker == kFrontCenter)
-          centerActive = true;
-        else
-          discreteOtherActive = true; // LFE, side/back surround, height, or other speaker.
+        const size_t sampleIndex = frame * channels_ + channelIndex;
+        if (SampleExceedsThreshold(interleaved + sampleIndex * bytesPerSample))
+        {
+          active = true;
+          break;
+        }
       }
+
+      if (active && ++activeChannels > 2)
+        return true;
+
       ++channelIndex;
     }
-
-    // FL/FR-only content is stereo. A center-only mono source can be folded to
-    // stereo PCM. LFE/surround activity, or center mixed with any other channel,
-    // requires the multichannel encoder so no discrete content is thrown away.
-    return discreteOtherActive || (centerActive && frontActive);
+    return false;
   }
 
   AudioActivityDetector audioActivity_;

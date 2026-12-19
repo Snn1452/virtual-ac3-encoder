@@ -45,6 +45,7 @@ public:
   void Stop();
 
   const CaptureFormat& Format() const { return fmt_; }
+  HANDLE RingDataEvent() const { return ringDataEvent_; }
   bool IsAudioActive() const { return audioActive_.load(std::memory_order_relaxed); }
   bool IsMultichannelActive() const { return multichannelActive_.load(std::memory_order_relaxed); }
 
@@ -63,6 +64,7 @@ private:
   bool                      isEventDriven_ = false;
   REFERENCE_TIME            bufferHns_ = 100000;
   HANDLE                    dataEvent_ = nullptr;
+  HANDLE                    ringDataEvent_ = nullptr;
   HANDLE                    stopEvent_ = nullptr;
   std::thread               thread_;
   std::atomic_bool          running_{false};

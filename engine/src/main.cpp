@@ -407,6 +407,7 @@ int main(int argc, char** argv)
       pp.bitRate = c.bitRate;
       pp.dtsBitRate = c.dtsBitRate;
       pp.safeFrames = effectiveSafe;
+      pp.inputDataEvent = capture->RingDataEvent();
       if (c.upmix == "always")
         pp.upmix = SpdifEncoder::Upmix::Always;
       else if (c.upmix == "always_front" || c.upmix == "always_3.1")
@@ -618,7 +619,9 @@ int main(int argc, char** argv)
         ac3Out->SetChannelGainsDb(gains);
     }
   };
-  timeBeginPeriod(1);
+  const bool needsHighResolutionTimer = cfg.loopback;
+  if (needsHighResolutionTimer)
+    timeBeginPeriod(1);
   AudioPipeline pipeline;
   if (!pipeline.Start(cfg))
   {
@@ -679,6 +682,7 @@ int main(int argc, char** argv)
 
   std::printf("\nStopping...\n");
   pipeline.Stop();
-  timeEndPeriod(1);
+  if (needsHighResolutionTimer)
+    timeEndPeriod(1);
   return 0;
 }

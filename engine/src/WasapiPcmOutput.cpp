@@ -173,7 +173,8 @@ bool WasapiPcmOutput::Init(IMMDevice* dev, RingBuffer* ring, const CaptureFormat
 
   // Shared-mode format is ordinary PCM/float, not IEC 61937. A receiver should switch
   // from its Dolby Digital indicator to PCM/Stereo when this stream becomes active.
-  hr = client_->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_NOPERSIST,
+  hr = client_->Initialize(AUDCLNT_SHAREMODE_SHARED,
+                           AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_NOPERSIST,
                            0, 0, mix, nullptr);
   CoTaskMemFree(mix);
   if (FAILED(hr)) {
@@ -181,13 +182,15 @@ bool WasapiPcmOutput::Init(IMMDevice* dev, RingBuffer* ring, const CaptureFormat
     return false;
   }
 
-  HR_FAIL(client_->GetBufferSize(&bufferFrames_), "PCM GetBufferSize");
-  HR_FAIL(client_->GetService(__uuidof(IAudioRenderClient), &render_), "PCM GetService(IAudioRenderClient)");
+  dataEvent_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
   stopEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-  if (!stopEvent_) {
+  if (!dataEvent_ || !stopEvent_) {
     std::fprintf(stderr, "[WasapiPcmOutput] CreateEvent failed: %lu\n", GetLastError());
     return false;
   }
+  HR_FAIL(client_->SetEventHandle(dataEvent_), "PCM SetEventHandle");
+  HR_FAIL(client_->GetBufferSize(&bufferFrames_), "PCM GetBufferSize");
+  HR_FAIL(client_->GetService(__uuidof(IAudioRenderClient), &render_), "PCM GetService(IAudioRenderClient)");
 
   std::printf("[WasapiPcmOutput] initialized normal PCM output: 2 ch, %u Hz, %u-bit %s (shared mode, not IEC 61937)\n",
               outRate_, outBits_, outSampleFmt_ == AV_SAMPLE_FMT_FLT ? "float" : "integer");
@@ -204,7 +207,7 @@ void WasapiPcmOutput::SetChannelGainsDb(const std::array<float, 6>& gainsDb)
 bool WasapiPcmOutput::Start()
 {
   if (running_.exchange(true)) return true;
-  if (!client_ || !render_ || !stopEvent_ || !swr_) {
+  if (!client_ || !render_ || !dataEvent_ || !stopEvent_ || !swr_) {
     running_.store(false);
     std::fprintf(stderr, "[WasapiPcmOutput] Start requested before successful Init\n");
     return false;
@@ -252,6 +255,7 @@ void WasapiPcmOutput::Stop()
   }
   render_.Reset();
   dev_.Reset();
+  if (dataEvent_) { CloseHandle(dataEvent_); dataEvent_ = nullptr; }
   if (stopEvent_) { CloseHandle(stopEvent_); stopEvent_ = nullptr; }
   if (swr_) { swr_free(&swr_); swr_ = nullptr; }
 }
@@ -299,8 +303,15 @@ void WasapiPcmOutput::ThreadProc()
   const size_t stagingBytes = static_cast<size_t>(bufferFrames_) * capBytesPerFrame_;
   inputStaging_.assign(stagingBytes, 0);
 
+  HANDLE waits[2] = { dataEvent_, stopEvent_ };
   while (running_.load(std::memory_order_relaxed)) {
-    if (WaitForSingleObject(stopEvent_, 3) == WAIT_OBJECT_0) break;
+    const DWORD waitResult = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+    if (waitResult == WAIT_OBJECT_0 + 1)
+      break;
+    if (waitResult != WAIT_OBJECT_0) {
+      std::fprintf(stderr, "[WasapiPcmOutput] render event wait failed: %lu\\n", GetLastError());
+      break;
+    }
 
     UINT32 padding = 0;
     HRESULT hr = client_->GetCurrentPadding(&padding);

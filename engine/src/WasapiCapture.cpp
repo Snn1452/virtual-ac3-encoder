@@ -47,7 +47,8 @@ bool WasapiCapture::Init(IMMDevice* dev, bool loopback, REFERENCE_TIME bufferHns
   if (FAILED(hr)) { std::fprintf(stderr, "[WasapiCapture] Initialize failed: %s\n", HrStr(hr).c_str()); return false; }
 
   stopEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr); // manual-reset
-  if (!stopEvent_) return false;
+  ringDataEvent_ = CreateEventW(nullptr, FALSE, FALSE, nullptr); // auto-reset, producer-to-consumer notification
+  if (!stopEvent_ || !ringDataEvent_) return false;
   if (isEventDriven_)
   {
     dataEvent_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -97,6 +98,7 @@ void WasapiCapture::Stop()
   }
   capture_.Reset();
   if (dataEvent_) { CloseHandle(dataEvent_); dataEvent_ = nullptr; }
+  if (ringDataEvent_) { CloseHandle(ringDataEvent_); ringDataEvent_ = nullptr; }
   if (stopEvent_) { CloseHandle(stopEvent_); stopEvent_ = nullptr; }
 }
 
@@ -132,7 +134,8 @@ void WasapiCapture::ThreadProc()
         contentDetector_.Observe(input, frames);
         audioActive_.store(contentDetector_.IsAudioActive(), std::memory_order_relaxed);
         multichannelActive_.store(contentDetector_.IsMultichannelActive(), std::memory_order_relaxed);
-        ring_->Write(input, bytes);
+        if (ring_->Write(input, bytes) > 0)
+          SetEvent(ringDataEvent_);
       }
       else
       {
@@ -145,13 +148,17 @@ void WasapiCapture::ThreadProc()
 
   if (isEventDriven_ && dataEvent_)
   {
-    // 5 ms timeout ensures erratic Windows loopback events or quiet pauses never stall the drain loop
     HANDLE waits[2] = { dataEvent_, stopEvent_ };
     while (running_.load(std::memory_order_relaxed))
     {
-      DWORD w = WaitForMultipleObjects(2, waits, FALSE, 5);
-      if (w == WAIT_OBJECT_0 + 1) // stop
+      const DWORD waitResult = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+      if (waitResult == WAIT_OBJECT_0 + 1) // stop
         break;
+      if (waitResult != WAIT_OBJECT_0)
+      {
+        std::fprintf(stderr, "[WasapiCapture] event wait failed: %lu\n", GetLastError());
+        break;
+      }
       drain();
     }
   }

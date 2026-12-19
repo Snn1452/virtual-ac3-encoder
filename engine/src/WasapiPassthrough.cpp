@@ -567,8 +567,22 @@ void WasapiPassthrough::ThreadProc()
         continue;
       }
 
-      if (WaitForSingleObject(stopEvent_, 5) == WAIT_OBJECT_0)
+      if (params_.inputDataEvent)
+      {
+        HANDLE idleWaits[2] = { params_.inputDataEvent, stopEvent_ };
+        const DWORD waitResult = WaitForMultipleObjects(2, idleWaits, FALSE, INFINITE);
+        if (waitResult == WAIT_OBJECT_0 + 1)
+          break;
+        if (waitResult != WAIT_OBJECT_0)
+        {
+          std::fprintf(stderr, "[WasapiPassthrough] input event wait failed: %lu\\n", GetLastError());
+          break;
+        }
+      }
+      else if (WaitForSingleObject(stopEvent_, 50) == WAIT_OBJECT_0)
+      {
         break;
+      }
       continue;
     }
 

@@ -56,6 +56,7 @@ private:
   SwrContext* swr_ = nullptr;
   uint32_t safeFrames_ = 1536;
   UINT32 bufferFrames_ = 0;
+  HANDLE dataEvent_ = nullptr;
   HANDLE stopEvent_ = nullptr;
   std::thread thread_;
   std::atomic_bool running_{false};

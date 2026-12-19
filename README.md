@@ -96,18 +96,32 @@ flowchart TD
 
 ## Quick Start (Download & Install)
 
-### 1. Install VB-CABLE (Virtual Audio Device)
+### 1. Install the FFmpeg Shared runtime (required)
+Release packages intentionally omit FFmpeg DLLs to reduce download size. Install the shared runtime separately:
+
+```powershell
+winget install --id Gyan.FFmpeg.Shared --exact --version 9.1
+```
+
+The FFmpeg `bin` directory must be present on `PATH`. A per-user WinGet installation normally adds it automatically. If the installer reports that FFmpeg is missing, add this directory to your user `PATH` and reopen the installer:
+
+```text
+%LOCALAPPDATA%\Microsoft\WinGet\Packages\Gyan.FFmpeg.Shared_Microsoft.Winget.Source_8wekyb3d8bbwe\ffmpeg-9.1-full_build-shared\bin
+```
+
+The required shared-library ABI is FFmpeg 9.x (`avcodec-63`, `avfilter-12`, `avformat-63`, `avutil-61`, `swresample-7`, and `swscale-10`). Gyan's full Shared build is GPL-3.0; see [NOTICE.md](NOTICE.md).
+
+### 2. Install VB-CABLE (Virtual Audio Device)
 1. Download and install **[VB-CABLE](https://vb-audio.com/Cable/)**.
 2. Open **Windows Sound Settings (`mmsys.cpl`)**:
    - Set **CABLE Input (VB-Audio Virtual Cable)** as your **Default Playback Device**.
    - Select **CABLE Input** -> **Configure** -> **5.1 Surround** so games and applications are offered a standard 5.1 speaker layout. Upmix is off by default; stereo sources remain stereo in the front channels.
 3. Connect your PC's **Optical (S/PDIF / Toslink)** port to your AV receiver or soundbar.
 
-### 2. Install Dolby Control Center
+### 3. Install Dolby Control Center
 Download the latest release from **[Releases](https://github.com/PatalJunior/virtual-ac3-encoder/releases/latest)**:
 - **`virtual-ac3-encoder-setup-x.y.z.exe`** *(Recommended)* — Per-user installer (no admin required). Installs **Dolby Control Center**, sets up automatic system-tray startup at Windows logon, and adds Start Menu shortcuts.
 - **`virtual-ac3-encoder-x.y.z-win64.zip`** — Portable zip; extract anywhere and run `control_center.exe` (or `engine.exe` from CLI).
-
 ---
 
 ## Dolby Control Center Guide
@@ -194,7 +208,7 @@ engine.exe --in "CABLE Output" --out-spdif --bitrate 640000 --upmix surround
 Requires **Visual Studio 2022** (Desktop development with C++ workload), **CMake 3.20+**, and **PowerShell**:
 
 ```powershell
-# 1. Fetch prebuilt FFmpeg 8 shared dev libraries & Dear ImGui sources
+# 1. Fetch prebuilt FFmpeg shared dev libraries & Dear ImGui sources (build/test only)
 .\scripts\fetch-ffmpeg.ps1
 .\scripts\fetch-imgui.ps1
 

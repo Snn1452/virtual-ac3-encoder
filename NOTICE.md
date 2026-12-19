@@ -17,12 +17,25 @@ drift-trim) is modeled on **SoundPusher** by Daniel Vollmer
 is reimplemented for Windows/WASAPI against the modern FFmpeg API.
 
 ## FFmpeg (external dependency)
-The engine dynamically links **FFmpeg** libraries (`libavcodec`, `libavformat`, `libavutil`,
-`libswresample`) for AC3 encoding and IEC 61937 muxing. FFmpeg is licensed under the
-**LGPL-2.1-or-later** (the configuration used here). FFmpeg is **not** included in this repo;
-`scripts/fetch-ffmpeg.ps1` downloads a prebuilt shared (LGPL) build. See
-<https://ffmpeg.org> and <https://www.ffmpeg.org/legal.html>.
+The engine dynamically links FFmpeg shared libraries (`libavcodec`, `libavformat`,
+`libavfilter`, `libavutil`, and `libswresample`) for encoding, filtering, resampling, and
+IEC 61937 muxing. **Release ZIPs and installers do not include FFmpeg DLLs**; the runtime
+must be installed separately and its `bin` directory must be available through `PATH`.
 
+The released engine currently targets the FFmpeg 9.x shared-library ABI (`avcodec-63.dll`,
+`avfilter-12.dll`, `avformat-63.dll`, `avutil-61.dll`, `swresample-7.dll`, and
+`swscale-10.dll`). Gyan FFmpeg Shared 9.1 is the tested WinGet runtime:
+`winget install --id Gyan.FFmpeg.Shared --exact --version 9.1`.
+
+The GitHub Actions build and unit tests use a separately cached BtbN LGPL shared
+development package fetched by `scripts/fetch-ffmpeg.ps1`. Its headers, import libraries,
+and DLLs are build/test dependencies only; those DLLs are not copied into release assets.
+
+Gyan's full Shared build is GPL-3.0. FFmpeg explains that enabling GPL components makes
+the FFmpeg build GPL-licensed; using that runtime therefore carries GPL implications for
+the combined application. The source files in this repository remain MIT-licensed, but
+that project license does not override the license of an external FFmpeg build. See
+<https://www.ffmpeg.org/legal.html> and <https://www.gyan.dev/ffmpeg/builds/>.
 ## doctest (vendored)
 `third_party/doctest/doctest.h` is the **doctest** single-header test framework by Viktor Kirilov
 (<https://github.com/doctest/doctest>), **MIT License**. It is vendored (committed) so the unit

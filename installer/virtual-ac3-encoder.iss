@@ -19,7 +19,7 @@ DefaultGroupName=Dolby Control Center
 PrivilegesRequired=lowest
 DisableProgramGroupPage=yes
 WizardStyle=modern
-Compression=lzma2/fast
+Compression=lzma2
 SolidCompression=yes
 SetupIconFile=app.ico
 OutputBaseFilename=virtual-ac3-encoder-setup-{#AppVersion}
@@ -73,3 +73,57 @@ Type: files; Name: "{app}\ac3-control.ini"
 Type: files; Name: "{app}\app.ico"
 Type: files; Name: "{userstartup}\Dolby Control Center.lnk"
 Type: files; Name: "{userstartup}\Virtual AC3 Control Center.lnk"
+
+[Code]
+function IsFFmpegRuntimeAvailable(): Boolean;
+var
+  Paths: String;
+  Entry: String;
+  Separator: Integer;
+begin
+  Result := False;
+  Paths := GetEnv('PATH');
+  while Paths <> '' do
+  begin
+    Separator := Pos(';', Paths);
+    if Separator = 0 then
+    begin
+      Entry := Paths;
+      Paths := '';
+    end
+    else
+    begin
+      Entry := Copy(Paths, 1, Separator - 1);
+      Delete(Paths, 1, Separator);
+    end;
+
+    Entry := Trim(Entry);
+    if (Length(Entry) >= 2) and (Entry[1] = '"') and
+       (Entry[Length(Entry)] = '"') then
+      Entry := Copy(Entry, 2, Length(Entry) - 2);
+
+    if (Entry <> '') and
+       FileExists(AddBackslash(Entry) + 'avcodec-63.dll') and
+       FileExists(AddBackslash(Entry) + 'avfilter-12.dll') and
+       FileExists(AddBackslash(Entry) + 'avformat-63.dll') and
+       FileExists(AddBackslash(Entry) + 'avutil-61.dll') and
+       FileExists(AddBackslash(Entry) + 'swresample-7.dll') and
+       FileExists(AddBackslash(Entry) + 'swscale-10.dll') then
+    begin
+      Result := True;
+      Exit;
+    end;
+  end;
+end;
+
+function InitializeSetup(): Boolean;
+begin
+  Result := IsFFmpegRuntimeAvailable();
+  if not Result then
+    MsgBox(
+      'Dolby Control Center requires the FFmpeg 9.x Shared runtime DLLs on PATH.' + #13#10 + #13#10 +
+      'Install the tested runtime with:' + #13#10 +
+      'winget install --id Gyan.FFmpeg.Shared --exact --version 9.1' + #13#10 + #13#10 +
+      'If FFmpeg is already installed, add its bin directory to your user PATH and reopen this installer.',
+      mbError, MB_OK);
+end;

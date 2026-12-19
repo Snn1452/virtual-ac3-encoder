@@ -79,9 +79,20 @@ jobs:
           $d = "dist"
           New-Item -ItemType Directory -Force -Path "$d/scripts" | Out-Null
           Copy-Item engine/build/Release/*.exe $d
-          Copy-Item engine/build/Release/*.dll $d
+          # FFmpeg remains a system runtime dependency; bundle only the MSVC runtime.
           foreach ($x in 'VCRUNTIME140.dll','VCRUNTIME140_1.dll','MSVCP140.dll') {
             Copy-Item "$env:WINDIR/System32/$x" $d -Force
+          }
+
+          # Verify the staged executable resolves FFmpeg from PATH, not from dist.
+          $ffmpegBin = (Resolve-Path 'third_party/ffmpeg/bin').Path
+          $env:PATH = "$ffmpegBin;$env:PATH"
+          $engineExe = Join-Path (Resolve-Path $d).Path 'engine.exe'
+          & $engineExe --version
+          if ($LASTEXITCODE -ne 0) { throw "Staged engine could not load external FFmpeg ($LASTEXITCODE)." }
+
+          foreach ($dll in @('avcodec-63.dll','avdevice-63.dll','avfilter-12.dll','avformat-63.dll','avutil-61.dll','swresample-7.dll','swscale-10.dll')) {
+            if (Test-Path (Join-Path $d $dll)) { throw "FFmpeg runtime DLL must not be bundled: $dll" }
           }
           Copy-Item scripts/*.ps1 "$d/scripts"
           Copy-Item README.md,LICENSE,NOTICE.md,CLAUDE.md $d
@@ -135,7 +146,9 @@ jobs:
           A virtual audio cable to capture audio - install **VB-CABLE** (https://vb-audio.com/Cable/) and
           set ``CABLE Input`` as your default playback device, plus an optical output connected to your receiver/soundbar.
 
-          FFmpeg (LGPL) DLLs are bundled; see NOTICE.md for third-party attributions.
+          FFmpeg shared runtime DLLs are not bundled. Install Gyan FFmpeg Shared 9.1 separately:
+          `winget install --id Gyan.FFmpeg.Shared --exact --version 9.1`.
+          Its `bin` directory must be on PATH. See NOTICE.md for licensing details.
           "@
           try {
             gh release create $tag --title "v$ver" --notes $notes $zip $exe

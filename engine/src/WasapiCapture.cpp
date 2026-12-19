@@ -165,10 +165,15 @@ void WasapiCapture::ThreadProc()
       }
       else
       {
-        audioActive_.store(true, std::memory_order_relaxed);
-        multichannelActive_.store(fmt_.channels > 2, std::memory_order_relaxed);
-        if (ring_->WriteAligned(input, bytes, bpf) > 0)
-          SetEvent(audioDataEvent_);
+        // A null packet without AUDCLNT_BUFFERFLAGS_SILENT is treated as silence.
+        // Never pass a null pointer into the ring or advertise a fake active stream.
+        static thread_local std::vector<uint8_t> missingDataZeros;
+        if (missingDataZeros.size() < bytes)
+          missingDataZeros.assign(bytes, 0);
+        contentDetector_.Observe(missingDataZeros.data(), frames);
+        audioActive_.store(contentDetector_.IsAudioActive(), std::memory_order_relaxed);
+        multichannelActive_.store(contentDetector_.IsMultichannelActive(), std::memory_order_relaxed);
+        ring_->WriteAligned(missingDataZeros.data(), bytes, bpf);
       }
       capture_->ReleaseBuffer(frames);
     }

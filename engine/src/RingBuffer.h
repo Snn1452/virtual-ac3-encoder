@@ -12,6 +12,7 @@
 // a power of two so index wrapping is a mask.
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstring>
@@ -68,7 +69,7 @@ public:
   // interleaved sample frame at the ring head when the buffer runs out of space.
   size_t WriteAligned(const void* src, size_t n, size_t frameBytes)
   {
-    if (frameBytes == 0)
+    if (!src || frameBytes == 0 || n == 0)
       return 0;
 
     const size_t writable = std::min(n, SpaceAvailable());

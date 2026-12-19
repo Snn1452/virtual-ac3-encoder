@@ -99,6 +99,7 @@ TEST_CASE("frame-aligned writes return zero when free space cannot hold one fram
   uint8_t bytes[8] = {};
   CHECK(rb.Write(bytes, 5) == 5);
   CHECK(rb.WriteAligned(bytes, 3, 4) == 0);
+  CHECK(rb.WriteAligned(nullptr, 8, 4) == 0);
   CHECK(rb.BytesAvailable() == 5);
 }
 

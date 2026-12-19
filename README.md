@@ -125,6 +125,10 @@ Download the latest release from **[Releases](https://github.com/PatalJunior/vir
 - **Always Surround 5.1 / Always Front Stage 3.1**: Forces upmixing unconditionally on all inputs.
 - **Off (Default)**: No generated surround channels; preserves source channel content. The selected DTS/AC-3 transport remains multichannel while audio is present.
 
+### WASAPI PCM Sample Alignment
+
+The capture path reads both the container width and the valid-bit width reported by `WAVEFORMATEXTENSIBLE`. If a driver supplies valid integer PCM right-aligned inside a wider container, the capture stage detects that packet layout and shifts the valid samples into the standard left-aligned representation before activity detection, channel analysis, and encoding. Standard left-aligned PCM, floating-point audio, and digital silence are left unchanged.
+
 ### Automatic PCM / Multichannel Routing
 
 In **Auto (PCM/DTS)** mode, the endpoint's reported channel count is not treated as the source channel count. Shared-mode virtual endpoints commonly expose a fixed 5.1 mix format even when an application is playing stereo. The engine therefore examines actual PCM samples mapped through the speaker channel mask:

@@ -19,7 +19,8 @@ struct CaptureFormat
 {
   unsigned channels = 0;
   unsigned sampleRate = 0;
-  unsigned bits = 0;       // bits per sample in the captured stream
+  unsigned bits = 0;       // container bits per sample in the captured stream
+  unsigned validBits = 0;  // valid PCM bits; may be less than the container width
   bool     isFloat = false;
   uint32_t channelMask = 0; // WASAPI speaker mask (0 if unknown)
 

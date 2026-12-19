@@ -82,6 +82,7 @@ add_executable(engine
   src/DeviceEnum.h
   src/WasapiCapture.cpp
   src/WasapiCapture.h
+  src/PcmSampleNormalizer.h
   src/ChannelContentDetector.h
   src/WasapiPassthrough.cpp
   src/WasapiPcmOutput.cpp

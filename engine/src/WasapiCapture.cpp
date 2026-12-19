@@ -1,5 +1,6 @@
 // WasapiCapture.cpp — see WasapiCapture.h.
 #include "WasapiCapture.h"
+#include "PcmSampleNormalizer.h"
 
 #include <mmreg.h>
 #include <ksmedia.h>
@@ -30,11 +31,13 @@ bool WasapiCapture::Init(IMMDevice* dev, bool loopback, REFERENCE_TIME bufferHns
   fmt_.channels = mix->nChannels;
   fmt_.sampleRate = mix->nSamplesPerSec;
   fmt_.bits = mix->wBitsPerSample;
+  fmt_.validBits = mix->wBitsPerSample;
   fmt_.isFloat = (mix->wFormatTag == WAVE_FORMAT_IEEE_FLOAT);
   if (mix->wFormatTag == WAVE_FORMAT_EXTENSIBLE && mix->cbSize >= 22)
   {
     auto* ext = reinterpret_cast<WAVEFORMATEXTENSIBLE*>(mix);
     fmt_.channelMask = ext->dwChannelMask;
+    fmt_.validBits = ext->Samples.wValidBitsPerSample ? ext->Samples.wValidBitsPerSample : mix->wBitsPerSample;
     fmt_.isFloat = (ext->SubFormat == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT);
   }
   contentDetector_.Configure(fmt_.channels, fmt_.sampleRate, fmt_.channelMask, fmt_.bits, fmt_.isFloat);
@@ -62,9 +65,9 @@ bool WasapiCapture::Init(IMMDevice* dev, bool loopback, REFERENCE_TIME bufferHns
   }
   HR_FAIL(client_->GetService(__uuidof(IAudioCaptureClient), &capture_), "GetService(IAudioCaptureClient)");
 
-  std::printf("[WasapiCapture] %s (%s): %u ch, %u Hz, %u-bit %s, mask=0x%X\n",
+  std::printf("[WasapiCapture] %s (%s): %u ch, %u Hz, %u-bit container / %u valid-bit %s, mask=0x%X\n",
               loopback_ ? "loopback" : "capture", isEventDriven_ ? "event-driven" : "polled",
-              fmt_.channels, fmt_.sampleRate, fmt_.bits,
+              fmt_.channels, fmt_.sampleRate, fmt_.bits, fmt_.validBits,
               fmt_.isFloat ? "float" : "int", fmt_.channelMask);
   return true;
 }
@@ -110,6 +113,8 @@ void WasapiCapture::ThreadProc()
   HANDLE mmcss = AvSetMmThreadCharacteristicsW(L"Pro Audio", &taskIndex);
 
   const size_t bpf = fmt_.bytesPerFrame();
+  std::vector<uint8_t> normalizedSamples;
+  bool loggedAlignmentCorrection = false;
 
   auto drain = [&]() {
     UINT32 packet = 0;
@@ -123,6 +128,20 @@ void WasapiCapture::ThreadProc()
 
       const size_t bytes = static_cast<size_t>(frames) * bpf;
       const uint8_t* input = data;
+      if (!(flags & AUDCLNT_BUFFERFLAGS_SILENT) && input &&
+          PcmSampleNormalizer::NormalizeIfRightAligned(input, frames, fmt_.channels,
+                                                       fmt_.bits, fmt_.validBits, fmt_.isFloat,
+                                                       normalizedSamples))
+      {
+        input = normalizedSamples.data();
+        if (!loggedAlignmentCorrection)
+        {
+          std::fprintf(stderr,
+                       "[WasapiCapture] normalized right-aligned %u-valid-bit PCM in a %u-bit container.\n",
+                       fmt_.validBits, fmt_.bits);
+          loggedAlignmentCorrection = true;
+        }
+      }
       if (flags & AUDCLNT_BUFFERFLAGS_SILENT)
       {
         // Keep the timeline continuous and let both detectors observe true silence.

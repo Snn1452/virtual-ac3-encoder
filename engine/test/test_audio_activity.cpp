@@ -2,8 +2,10 @@
 #include "doctest.h"
 #include "AudioActivityDetector.h"
 #include "Config.h"
+#include "PcmSampleNormalizer.h"
 
 #include <array>
+#include <cstring>
 #include <cstdint>
 
 TEST_CASE("audio activity ignores digital silence and one-LSB integer dither")
@@ -84,4 +86,64 @@ TEST_CASE("new configurations default to source-preserving no-upmix mode")
 {
   const Config config;
   CHECK(config.upmix == "off");
+}
+
+
+TEST_CASE("right-aligned 16-bit PCM in a 32-bit container is normalized to full scale")
+{
+  std::array<int32_t, 6> rightAligned{};
+  rightAligned[0] = 0x00001000;
+  rightAligned[1] = static_cast<int32_t>(0xFFFFF000u);
+  std::vector<uint8_t> normalized;
+
+  REQUIRE(PcmSampleNormalizer::NormalizeIfRightAligned(
+      reinterpret_cast<const uint8_t*>(rightAligned.data()), 1, 6, 32, 16, false, normalized));
+  REQUIRE(normalized.size() == sizeof(rightAligned));
+
+  std::array<int32_t, 6> result{};
+  std::memcpy(result.data(), normalized.data(), normalized.size());
+  CHECK(result[0] == 0x10000000);
+  CHECK(static_cast<uint32_t>(result[1]) == 0xF0000000u);
+  CHECK(AudioActivityDetector::HasSignal(reinterpret_cast<const uint8_t*>(result.data()),
+                                          1, 6, 32, false));
+}
+
+TEST_CASE("right-aligned 24-bit PCM in a 32-bit container is normalized")
+{
+  std::array<int32_t, 6> rightAligned{};
+  rightAligned[0] = 0x00123456;
+  rightAligned[1] = static_cast<int32_t>(0xFFEDCBAAu);
+  std::vector<uint8_t> normalized;
+
+  REQUIRE(PcmSampleNormalizer::NormalizeIfRightAligned(
+      reinterpret_cast<const uint8_t*>(rightAligned.data()), 1, 6, 32, 24, false, normalized));
+  std::array<int32_t, 6> result{};
+  std::memcpy(result.data(), normalized.data(), normalized.size());
+  CHECK(result[0] == 0x12345600);
+  CHECK(static_cast<uint32_t>(result[1]) == 0xEDCBAA00u);
+}
+
+TEST_CASE("left-aligned PCM is left untouched")
+{
+  std::array<int32_t, 6> leftAligned{};
+  leftAligned[0] = 0x10000000;
+  leftAligned[1] = static_cast<int32_t>(0xF0000000u);
+  std::vector<uint8_t> normalized;
+
+  CHECK_FALSE(PcmSampleNormalizer::NormalizeIfRightAligned(
+      reinterpret_cast<const uint8_t*>(leftAligned.data()), 1, 6, 32, 16, false, normalized));
+  CHECK(normalized.empty());
+}
+
+TEST_CASE("digital silence and floating-point samples are never rewritten")
+{
+  std::array<int32_t, 6> silence{};
+  std::vector<uint8_t> normalized;
+  CHECK_FALSE(PcmSampleNormalizer::NormalizeIfRightAligned(
+      reinterpret_cast<const uint8_t*>(silence.data()), 1, 6, 32, 16, false, normalized));
+
+  std::array<float, 6> floating{};
+  floating[0] = 0.25f;
+  CHECK_FALSE(PcmSampleNormalizer::NormalizeIfRightAligned(
+      reinterpret_cast<const uint8_t*>(floating.data()), 1, 6, 32, 16, true, normalized));
 }

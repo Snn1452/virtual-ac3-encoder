@@ -11,6 +11,7 @@ WasapiCapture::~WasapiCapture()
 {
   Stop();
   if (dataEvent_) CloseHandle(dataEvent_);
+  if (audioDataEvent_) CloseHandle(audioDataEvent_);
   if (stopEvent_) CloseHandle(stopEvent_);
 }
 
@@ -47,8 +48,8 @@ bool WasapiCapture::Init(IMMDevice* dev, bool loopback, REFERENCE_TIME bufferHns
   if (FAILED(hr)) { std::fprintf(stderr, "[WasapiCapture] Initialize failed: %s\n", HrStr(hr).c_str()); return false; }
 
   stopEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr); // manual-reset
-  ringDataEvent_ = CreateEventW(nullptr, FALSE, FALSE, nullptr); // auto-reset, producer-to-consumer notification
-  if (!stopEvent_ || !ringDataEvent_) return false;
+  audioDataEvent_ = CreateEventW(nullptr, FALSE, FALSE, nullptr); // auto-reset, signaled when capture contains audio
+  if (!stopEvent_ || !audioDataEvent_) return false;
   if (isEventDriven_)
   {
     dataEvent_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -78,6 +79,7 @@ bool WasapiCapture::Start()
   if (running_.exchange(true))
     return true;
   ResetEvent(stopEvent_);
+  ResetEvent(audioDataEvent_);
   contentDetector_.Reset();
   audioActive_.store(false, std::memory_order_relaxed);
   multichannelActive_.store(false, std::memory_order_relaxed);
@@ -98,7 +100,7 @@ void WasapiCapture::Stop()
   }
   capture_.Reset();
   if (dataEvent_) { CloseHandle(dataEvent_); dataEvent_ = nullptr; }
-  if (ringDataEvent_) { CloseHandle(ringDataEvent_); ringDataEvent_ = nullptr; }
+  if (audioDataEvent_) { CloseHandle(audioDataEvent_); audioDataEvent_ = nullptr; }
   if (stopEvent_) { CloseHandle(stopEvent_); stopEvent_ = nullptr; }
 }
 
@@ -132,15 +134,17 @@ void WasapiCapture::ThreadProc()
       if (input)
       {
         contentDetector_.Observe(input, frames);
-        audioActive_.store(contentDetector_.IsAudioActive(), std::memory_order_relaxed);
+        const bool isAudioActive = contentDetector_.IsAudioActive();
+        audioActive_.store(isAudioActive, std::memory_order_relaxed);
         multichannelActive_.store(contentDetector_.IsMultichannelActive(), std::memory_order_relaxed);
-        if (ring_->Write(input, bytes) > 0)
-          SetEvent(ringDataEvent_);
+        if (ring_->Write(input, bytes) > 0 && isAudioActive)
+          SetEvent(audioDataEvent_);
       }
       else
       {
         audioActive_.store(true, std::memory_order_relaxed);
         multichannelActive_.store(fmt_.channels > 2, std::memory_order_relaxed);
+        SetEvent(audioDataEvent_);
       }
       capture_->ReleaseBuffer(frames);
     }

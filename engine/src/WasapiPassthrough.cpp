@@ -118,6 +118,11 @@ bool WasapiPassthrough::Init(IMMDevice* dev, RingBuffer* ring, const CaptureForm
   ring_ = ring;
   capFmt_ = capFmt;
   params_ = p;
+  if (!params_.audioDataEvent)
+  {
+    std::fprintf(stderr, "[WasapiPassthrough] capture audio event is required for idle wakeups.\n");
+    return false;
+  }
   capBytesPerFrame_ = capFmt.bytesPerFrame();
   activity_.Configure(capFmt.sampleRate, params_.silenceTimeoutMs);
 
@@ -567,15 +572,15 @@ void WasapiPassthrough::ThreadProc()
         continue;
       }
 
-      if (params_.inputDataEvent)
+      if (params_.audioDataEvent)
       {
-        HANDLE idleWaits[2] = { params_.inputDataEvent, stopEvent_ };
+        HANDLE idleWaits[2] = { params_.audioDataEvent, stopEvent_ };
         const DWORD waitResult = WaitForMultipleObjects(2, idleWaits, FALSE, INFINITE);
         if (waitResult == WAIT_OBJECT_0 + 1)
           break;
         if (waitResult != WAIT_OBJECT_0)
         {
-          std::fprintf(stderr, "[WasapiPassthrough] input event wait failed: %lu\\n", GetLastError());
+          std::fprintf(stderr, "[WasapiPassthrough] audio event wait failed: %lu\n", GetLastError());
           break;
         }
       }

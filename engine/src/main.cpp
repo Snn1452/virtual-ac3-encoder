@@ -407,7 +407,7 @@ int main(int argc, char** argv)
       pp.bitRate = c.bitRate;
       pp.dtsBitRate = c.dtsBitRate;
       pp.safeFrames = effectiveSafe;
-      pp.inputDataEvent = capture->RingDataEvent();
+      pp.audioDataEvent = capture->AudioDataEvent();
       if (c.upmix == "always")
         pp.upmix = SpdifEncoder::Upmix::Always;
       else if (c.upmix == "always_front" || c.upmix == "always_3.1")
@@ -619,9 +619,19 @@ int main(int argc, char** argv)
         ac3Out->SetChannelGainsDb(gains);
     }
   };
-  const bool needsHighResolutionTimer = cfg.loopback;
-  if (needsHighResolutionTimer)
-    timeBeginPeriod(1);
+  bool timerResolutionEnabled = false;
+  auto updateTimerResolution = [&](bool required) {
+    if (required == timerResolutionEnabled)
+      return;
+    if (required) {
+      if (timeBeginPeriod(1) == TIMERR_NOERROR)
+        timerResolutionEnabled = true;
+    } else {
+      timeEndPeriod(1);
+      timerResolutionEnabled = false;
+    }
+  };
+  updateTimerResolution(cfg.loopback);
   AudioPipeline pipeline;
   if (!pipeline.Start(cfg))
   {
@@ -659,6 +669,7 @@ int main(int argc, char** argv)
         LoadConfigFile(cfgPath, newCfg);
         ParseArgs(argc, argv, newCfg);
         cfg = newCfg;
+        updateTimerResolution(cfg.loopback);
         if (!pipeline.Start(cfg))
         {
           std::fprintf(stderr, "[Engine] Hot-reload failed; waiting for valid settings...\n");
@@ -682,7 +693,6 @@ int main(int argc, char** argv)
 
   std::printf("\nStopping...\n");
   pipeline.Stop();
-  if (needsHighResolutionTimer)
-    timeEndPeriod(1);
+  updateTimerResolution(false);
   return 0;
 }

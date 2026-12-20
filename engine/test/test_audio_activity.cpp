@@ -3,6 +3,7 @@
 #include "AudioActivityDetector.h"
 #include "Config.h"
 #include "PcmSampleNormalizer.h"
+#include "PcmBoundarySmoother.h"
 
 #include <array>
 #include <cstring>
@@ -157,4 +158,40 @@ TEST_CASE("digital silence and floating-point samples are never rewritten")
   floating[0] = 0.25f;
   CHECK_FALSE(PcmSampleNormalizer::NormalizeIfRightAligned(
       reinterpret_cast<const uint8_t*>(floating.data()), 1, 6, 32, 16, true, normalized));
+}
+
+
+TEST_CASE("PCM boundary smoothing ramps partial underruns and resumed audio") {
+  std::array<float, 8 * 2> samples{};
+  samples.fill(0.5f);
+
+  PcmBoundarySmoother::FadeOutTail(reinterpret_cast<uint8_t*>(samples.data()), 8, 2, 32, true);
+  CHECK(samples[0] < 0.5f);
+  CHECK(samples[1] == samples[0]);
+  CHECK(samples[14] > samples[12]);
+  CHECK(samples[14] == 0.0625f);
+  CHECK(samples[15] == samples[14]);
+
+  samples.fill(0.5f);
+  PcmBoundarySmoother::FadeInHead(reinterpret_cast<uint8_t*>(samples.data()), 8, 2, 32, true);
+  CHECK(samples[0] == 0.0625f);
+  CHECK(samples[1] == samples[0]);
+  CHECK(samples[14] == 0.5f);
+  CHECK(samples[15] == 0.5f);
+}
+
+TEST_CASE("PCM boundary smoothing supports signed integer sample formats") {
+  std::array<int16_t, 4> s16{{12000, -12000, 12000, -12000}};
+  PcmBoundarySmoother::FadeOutTail(reinterpret_cast<uint8_t*>(s16.data()), 2, 2, 16, false);
+  CHECK(s16[0] == 6000);
+  CHECK(s16[1] == -6000);
+  CHECK(s16[2] == 0);
+  CHECK(s16[3] == 0);
+
+  std::array<int32_t, 4> s32{{1200000000, -1200000000, 1200000000, -1200000000}};
+  PcmBoundarySmoother::FadeInHead(reinterpret_cast<uint8_t*>(s32.data()), 2, 2, 32, false);
+  CHECK(s32[0] == 600000000);
+  CHECK(s32[1] == -600000000);
+  CHECK(s32[2] == 1200000000);
+  CHECK(s32[3] == -1200000000);
 }

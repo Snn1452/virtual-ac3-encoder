@@ -57,6 +57,7 @@ public:
 
 private:
   bool InitExclusive(int rate);
+  bool PrimeSilenceBurst();
   bool EncodeIntoBuffer(BYTE* out, bool& shouldStop);
   bool StartOutput();
   void StopOutput();
@@ -80,7 +81,7 @@ private:
   static constexpr int kCarrierBytesPerFrame = 4; // 2ch * 16-bit IEC60958
 
   UINT32 bufferFrames_ = 0; // exclusive buffer size, in carrier frames
-  int    burstsPerCycle_ = 0;
+  int    burstsPerBuffer_ = 0;
 
   HANDLE dataEvent_ = nullptr;
   HANDLE stopEvent_ = nullptr;
@@ -93,8 +94,10 @@ private:
   bool     primed_ = false;
   uint32_t startupPrerollBurstsRemaining_ = 0;
 
-  std::vector<uint8_t> staging_; // one packet of capture frames
-  std::vector<uint8_t> silence_; // same, zeroed
-  std::vector<uint8_t> burst_;   // one IEC 61937 burst
+  std::vector<uint8_t> staging_;     // one packet of capture frames
+  std::vector<uint8_t> silence_;      // same, zeroed
+  std::vector<uint8_t> burst_;        // current IEC 61937 burst
+  std::vector<uint8_t> silenceBurst_; // valid, pre-encoded silent IEC 61937 burst
+  size_t burstOffset_ = 0;             // next byte to copy from burst_
   MeterSharedMemory    sharedMem_;
 };

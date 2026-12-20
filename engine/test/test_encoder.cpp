@@ -39,6 +39,7 @@ bool HasDtsSync(const uint8_t* b)
   return be16 || le16 || be14 || le14;
 }
 
+
 // Helper: init an encoder for `channels` interleaved samples in `fmt`.
 bool InitFor(SpdifEncoder& enc, int channels, AVSampleFormat fmt, int rate = 48000,
              SpdifEncoder::Codec codec = SpdifEncoder::Codec::AC3,
@@ -53,6 +54,43 @@ bool InitFor(SpdifEncoder& enc, int channels, AVSampleFormat fmt, int rate = 480
   bool ok = enc.Init(p);
   av_channel_layout_uninit(&p.inLayout);
   return ok;
+}
+
+void CheckSilentBurstSequence(SpdifEncoder::Codec codec, int64_t dtsBitRate,
+                              int expectedBytes, bool allowDtsCoreSync)
+{
+  SpdifEncoder encoder;
+  REQUIRE(InitFor(encoder, 6, AV_SAMPLE_FMT_FLT, 48000, codec, dtsBitRate));
+
+  const int frames = encoder.FramesPerPacket();
+  std::vector<float> silence(static_cast<size_t>(frames) * 6, 0.0f);
+  std::vector<uint8_t> burst(SpdifEncoder::kMaxBytesPerPacket);
+
+  bool primed = false;
+  for (int attempt = 0; attempt < 32 && !primed; ++attempt)
+  {
+    const int bytes = encoder.EncodePacket(reinterpret_cast<const uint8_t*>(silence.data()),
+                                           burst.data(), static_cast<int>(burst.size()));
+    if (bytes == 0)
+      continue;
+
+    REQUIRE(bytes == expectedBytes);
+    const bool hasValidSync = HasIec61937Sync(burst.data()) ||
+                              (allowDtsCoreSync && HasDtsSync(burst.data()));
+    CHECK(hasValidSync);
+    primed = true;
+  }
+  REQUIRE(primed);
+
+  for (int i = 0; i < 4; ++i)
+  {
+    const int bytes = encoder.EncodePacket(reinterpret_cast<const uint8_t*>(silence.data()),
+                                           burst.data(), static_cast<int>(burst.size()));
+    REQUIRE(bytes == expectedBytes);
+    const bool hasValidSync = HasIec61937Sync(burst.data()) ||
+                              (allowDtsCoreSync && HasDtsSync(burst.data()));
+    CHECK(hasValidSync);
+  }
 }
 
 } // namespace
@@ -132,6 +170,17 @@ TEST_CASE("encode: consecutive packets keep producing bursts")
                          static_cast<int>(out.size())) == 6144)
       ++produced;
   CHECK(produced >= 9); // allow at most one priming call to yield nothing
+}
+
+TEST_CASE("silent AC3 input primes into complete IEC 61937 bursts")
+{
+  CheckSilentBurstSequence(SpdifEncoder::Codec::AC3, 640000, 6144, false);
+}
+
+TEST_CASE("silent DTS input primes into complete IEC 61937 bursts")
+{
+  CheckSilentBurstSequence(SpdifEncoder::Codec::DTS, 768000, 2048, false);
+  CheckSilentBurstSequence(SpdifEncoder::Codec::DTS, 1536000, 2048, true);
 }
 
 TEST_CASE("init: AC3-invalid sample rate fails cleanly")

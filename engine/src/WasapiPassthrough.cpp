@@ -6,6 +6,7 @@
 #include <ksmedia.h>
 #include <avrt.h>
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 
@@ -15,6 +16,40 @@ extern "C" {
 }
 
 namespace {
+
+bool HasIec61937Sync(const uint8_t* data, size_t size)
+{
+  if (!data || size < 4)
+    return false;
+
+  const bool littleEndian = data[0] == 0x72 && data[1] == 0xF8 &&
+                            data[2] == 0x1F && data[3] == 0x4E;
+  const bool bigEndian = data[0] == 0xF8 && data[1] == 0x72 &&
+                         data[2] == 0x4E && data[3] == 0x1F;
+  return littleEndian || bigEndian;
+}
+
+bool HasDtsCoreSync(const uint8_t* data, size_t size)
+{
+  if (!data || size < 4)
+    return false;
+
+  const bool be16 = data[0] == 0x7F && data[1] == 0xFE &&
+                    data[2] == 0x80 && data[3] == 0x01;
+  const bool le16 = data[0] == 0xFE && data[1] == 0x7F &&
+                    data[2] == 0x01 && data[3] == 0x80;
+  const bool be14 = data[0] == 0x1F && data[1] == 0xFE &&
+                    data[2] == 0x80 && data[3] == 0x00;
+  const bool le14 = data[0] == 0xFF && data[1] == 0x1F &&
+                    data[2] == 0x00 && data[3] == 0xE8;
+  return be16 || le16 || be14 || le14;
+}
+
+bool HasValidCarrierBurst(const uint8_t* data, size_t size, SpdifEncoder::Codec codec)
+{
+  return HasIec61937Sync(data, size) ||
+         (codec == SpdifEncoder::Codec::DTS && HasDtsCoreSync(data, size));
+}
 
 AVSampleFormat MapSampleFmt(const CaptureFormat& f)
 {
@@ -181,8 +216,48 @@ bool WasapiPassthrough::Init(IMMDevice* dev, RingBuffer* ring, const CaptureForm
   staging_.resize(pktBytes);
   silence_.assign(pktBytes, 0);
   burst_.resize(kMaxBurstBytes);
+  silenceBurst_.resize(burstBytes_);
+  if (!PrimeSilenceBurst())
+    return false;
+
+  burstOffset_ = burstBytes_;
   sharedMem_.OpenProducer();
   return true;
+}
+
+bool WasapiPassthrough::PrimeSilenceBurst()
+{
+  constexpr int kMaxPrimePackets = 32;
+  for (int attempt = 0; attempt < kMaxPrimePackets; ++attempt)
+  {
+    const int bytes = enc_.EncodePacket(silence_.data(), burst_.data(),
+                                        static_cast<int>(burst_.size()));
+    if (bytes < 0)
+    {
+      std::fprintf(stderr, "[WasapiPassthrough] encoder failed while preparing a valid silence burst.\n");
+      return false;
+    }
+    if (bytes == 0)
+      continue;
+    if (static_cast<size_t>(bytes) != burstBytes_ ||
+        !HasValidCarrierBurst(burst_.data(), static_cast<size_t>(bytes), params_.codec))
+    {
+      std::fprintf(stderr,
+                   "[WasapiPassthrough] encoder produced an invalid silence burst: %d bytes, expected %zu.\n",
+                   bytes, burstBytes_);
+      return false;
+    }
+
+    std::memcpy(silenceBurst_.data(), burst_.data(), burstBytes_);
+    std::printf("[WasapiPassthrough] prepared a valid %s silence burst after %d encoder frame(s).\n",
+                params_.codec == SpdifEncoder::Codec::DTS ? "DTS" : "AC-3", attempt + 1);
+    return true;
+  }
+
+  std::fprintf(stderr,
+               "[WasapiPassthrough] encoder did not produce a valid silence burst after %d frames.\n",
+               kMaxPrimePackets);
+  return false;
 }
 
 bool WasapiPassthrough::InitExclusive(int rate)
@@ -219,8 +294,6 @@ bool WasapiPassthrough::InitExclusive(int rate)
   REFERENCE_TIME defPeriod = 0;
   HR_FAIL(client_->GetDevicePeriod(&defPeriod, nullptr), "GetDevicePeriod");
 
-  // One AC3 burst = 1536 carrier frames. Start from a one-burst buffer and let WASAPI's
-  // alignment requirements adjust it.
   REFERENCE_TIME burstHns =
       static_cast<REFERENCE_TIME>(10000000.0 * framesPerPacket_ / rate + 0.5);
   REFERENCE_TIME bufferHns = burstHns > defPeriod ? burstHns : defPeriod;
@@ -239,9 +312,9 @@ bool WasapiPassthrough::InitExclusive(int rate)
 
     if (hr == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED)
     {
-      UINT32 n = 0;
-      HR_FAIL(client_->GetBufferSize(&n), "GetBufferSize (align)");
-      bufferHns = static_cast<REFERENCE_TIME>(10000.0 * 1000 / rate * n + 0.5);
+      UINT32 alignedFrames = 0;
+      HR_FAIL(client_->GetBufferSize(&alignedFrames), "GetBufferSize (align)");
+      bufferHns = static_cast<REFERENCE_TIME>(10000.0 * 1000 / rate * alignedFrames + 0.5);
       needNewClient = true;
     }
     else if (hr == AUDCLNT_E_BUFFER_SIZE_ERROR || hr == AUDCLNT_E_INVALID_DEVICE_PERIOD ||
@@ -272,16 +345,12 @@ bool WasapiPassthrough::InitExclusive(int rate)
   }
 
   HR_FAIL(client_->GetBufferSize(&bufferFrames_), "GetBufferSize");
-  burstsPerCycle_ = static_cast<int>(bufferFrames_ / framesPerPacket_);
-  if (burstsPerCycle_ < 1)
+  burstsPerBuffer_ = static_cast<int>((bufferFrames_ + framesPerPacket_ - 1) / framesPerPacket_);
+  if (burstsPerBuffer_ < 1)
   {
-    std::fprintf(stderr, "[WasapiPassthrough] buffer (%u frames) smaller than one AC3 burst\n",
-                 bufferFrames_);
+    std::fprintf(stderr, "[WasapiPassthrough] buffer (%u frames) is invalid\n", bufferFrames_);
     return false;
   }
-  if (bufferFrames_ % framesPerPacket_ != 0)
-    std::fprintf(stderr, "[WasapiPassthrough] note: buffer %u not a multiple of %d; "
-                         "remainder will be zero-stuffed\n", bufferFrames_, framesPerPacket_);
 
   dataEvent_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
   stopEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -289,70 +358,78 @@ bool WasapiPassthrough::InitExclusive(int rate)
   HR_FAIL(client_->SetEventHandle(dataEvent_), "SetEventHandle");
   HR_FAIL(client_->GetService(__uuidof(IAudioRenderClient), &render_), "GetService(IAudioRenderClient)");
 
-  std::printf("[WasapiPassthrough] exclusive buffer = %u frames (%d burst(s)/cycle, ~%.1f ms)\n",
-              bufferFrames_, burstsPerCycle_, 1000.0 * bufferFrames_ / rate);
+  std::printf("[WasapiPassthrough] exclusive buffer = %u frames (up to %d burst(s)/buffer, ~%.1f ms)\n",
+              bufferFrames_, burstsPerBuffer_, 1000.0 * bufferFrames_ / rate);
   return true;
 }
 
 bool WasapiPassthrough::EncodeIntoBuffer(BYTE* out, bool& shouldStop)
 {
   const size_t pktBytes = staging_.size();
-  const uint32_t required = static_cast<uint32_t>(burstsPerCycle_) * framesPerPacket_;
+  const uint32_t required = static_cast<uint32_t>(burstsPerBuffer_) * framesPerPacket_;
   const uint32_t primeTargetFrames = required + params_.safeFrames;
   const size_t primeTargetBytes = static_cast<size_t>(primeTargetFrames) * capBytesPerFrame_;
+  const size_t totalBytes = static_cast<size_t>(bufferFrames_) * kCarrierBytesPerFrame;
 
   if (!primed_ && ring_->BytesAvailable() >= primeTargetBytes)
     primed_ = true;
 
   size_t outOff = 0;
   bool hadInput = false;
-  for (int b = 0; b < burstsPerCycle_; ++b)
+  while (outOff < totalBytes)
   {
-    const uint8_t* in = nullptr;
-    const bool isPreroll = startupPrerollBurstsRemaining_ > 0;
-    if (isPreroll)
+    if (burstOffset_ >= burstBytes_)
     {
-      in = silence_.data();
-      --startupPrerollBurstsRemaining_;
-    }
-    else if (primed_ && ring_->BytesAvailable() >= pktBytes)
-    {
-      ring_->Read(staging_.data(), pktBytes);
-      in = staging_.data();
-      hadInput = true;
-    }
-    else
-    {
-      if (ring_->BytesAvailable() == 0)
-        primed_ = false;
-      in = silence_.data();
-    }
-
-    if (!isPreroll)
-      activity_.Observe(in, static_cast<size_t>(framesPerPacket_), capFmt_.channels,
-                        capFmt_.bits, capFmt_.isFloat);
-
-    const size_t slotBytes = burstBytes_;
-    const int n = enc_.EncodePacket(in, burst_.data(), static_cast<int>(burst_.size()));
-    if (n <= 0 || static_cast<size_t>(n) != slotBytes)
-    {
-      static int mismatchLogs = 0;
-      if (mismatchLogs < 10)
+      const uint8_t* in = nullptr;
+      const bool isPreroll = startupPrerollBurstsRemaining_ > 0;
+      if (isPreroll)
       {
-        std::fprintf(stderr,
-          "[WasapiPassthrough] burst size mismatch: actual=%d expected=%llu\n",
-          n, static_cast<unsigned long long>(slotBytes));
-        ++mismatchLogs;
+        in = silence_.data();
+        --startupPrerollBurstsRemaining_;
       }
-      std::memset(burst_.data(), 0, slotBytes);
-    }
-    std::memcpy(out + outOff, burst_.data(), slotBytes);
-    outOff += slotBytes;
-  }
+      else if (primed_ && ring_->BytesAvailable() >= pktBytes)
+      {
+        ring_->Read(staging_.data(), pktBytes);
+        in = staging_.data();
+        hadInput = true;
+      }
+      else
+      {
+        if (ring_->BytesAvailable() == 0)
+          primed_ = false;
+        in = silence_.data();
+      }
 
-  const size_t totalBytes = static_cast<size_t>(bufferFrames_) * kCarrierBytesPerFrame;
-  if (outOff < totalBytes)
-    std::memset(out + outOff, 0, totalBytes - outOff);
+      if (!isPreroll)
+        activity_.Observe(in, static_cast<size_t>(framesPerPacket_), capFmt_.channels,
+                          capFmt_.bits, capFmt_.isFloat);
+
+      const int bytes = enc_.EncodePacket(in, burst_.data(), static_cast<int>(burst_.size()));
+      const bool validBurst = bytes == static_cast<int>(burstBytes_) &&
+                              HasValidCarrierBurst(burst_.data(), burstBytes_, params_.codec);
+      if (!validBurst)
+      {
+        static int fallbackLogs = 0;
+        if (fallbackLogs < 10)
+        {
+          std::fprintf(stderr,
+                       "[WasapiPassthrough] encoder returned %d bytes for a %zu-byte burst; "
+                       "sending a valid silent burst instead.\n",
+                       bytes, burstBytes_);
+          ++fallbackLogs;
+        }
+        std::memcpy(burst_.data(), silenceBurst_.data(), burstBytes_);
+      }
+
+      burstOffset_ = 0;
+    }
+
+    const size_t bytesAvailable = burstBytes_ - burstOffset_;
+    const size_t bytesToCopy = std::min(totalBytes - outOff, bytesAvailable);
+    std::memcpy(out + outOff, burst_.data() + burstOffset_, bytesToCopy);
+    outOff += bytesToCopy;
+    burstOffset_ += bytesToCopy;
+  }
 
   shouldStop = !activity_.IsActive();
   return hadInput;
@@ -398,6 +475,7 @@ bool WasapiPassthrough::StartOutput()
   cycle_ = 0;
   minAvail_ = 0xFFFFFFFFu;
   primed_ = false;
+  burstOffset_ = burstBytes_;
   activity_.Reset();
 
   if (!AudioActivityDetector::HasSignal(staging_.data(), static_cast<size_t>(framesPerPacket_),
@@ -488,6 +566,7 @@ void WasapiPassthrough::StopOutput()
   }
 
   startupPrerollBurstsRemaining_ = 0;
+  burstOffset_ = burstBytes_;
   primed_ = false;
   cycle_ = 0;
   minAvail_ = 0xFFFFFFFFu;
@@ -551,7 +630,8 @@ void WasapiPassthrough::ThreadProc()
   HANDLE mmcss = AvSetMmThreadCharacteristicsW(L"Pro Audio", &taskIndex);
 
   const size_t packetBytes = staging_.size();
-  const uint32_t required = static_cast<uint32_t>(burstsPerCycle_) * framesPerPacket_;
+  const uint32_t required = static_cast<uint32_t>(burstsPerBuffer_) * framesPerPacket_;
+  const uint32_t driftTargetFrames = bufferFrames_ + params_.safeFrames;
   const size_t primeTargetBytes =
       static_cast<size_t>(required + params_.safeFrames) * capBytesPerFrame_;
   HANDLE waits[2] = { dataEvent_, stopEvent_ };
@@ -628,9 +708,9 @@ void WasapiPassthrough::ThreadProc()
       if (cycle_++ % driftCycles == 0)
       {
         const uint32_t hysteresis = std::max<uint32_t>(static_cast<uint32_t>(framesPerPacket_) * 2, 1024u);
-        if (minAvail_ != 0xFFFFFFFFu && minAvail_ > (required + params_.safeFrames) + hysteresis)
+        if (minAvail_ != 0xFFFFFFFFu && minAvail_ > driftTargetFrames + hysteresis)
         {
-          const uint32_t excess = minAvail_ - ((required + params_.safeFrames) + hysteresis / 2);
+          const uint32_t excess = minAvail_ - (driftTargetFrames + hysteresis / 2);
           const uint32_t maxTrim = framesPerPacket_ / 2;
           const uint32_t trim = std::min(excess, maxTrim);
           ring_->Discard(static_cast<size_t>(trim) * capBytesPerFrame_);

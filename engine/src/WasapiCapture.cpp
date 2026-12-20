@@ -1,6 +1,7 @@
 // WasapiCapture.cpp — see WasapiCapture.h.
 #include "WasapiCapture.h"
 #include "PcmSampleNormalizer.h"
+#include "PcmBoundarySmoother.h"
 
 #include <mmreg.h>
 #include <ksmedia.h>
@@ -117,7 +118,9 @@ void WasapiCapture::ThreadProc()
 
   const size_t bpf = fmt_.bytesPerFrame();
   std::vector<uint8_t> normalizedSamples;
+  std::vector<uint8_t> boundarySamples;
   bool loggedAlignmentCorrection = false;
+  bool fadeInNextPacket = false;
   uint64_t captureDiscontinuities = 0;
   uint64_t captureTimestampErrors = 0;
   uint64_t droppedFrames = 0;
@@ -174,6 +177,17 @@ void WasapiCapture::ThreadProc()
 
       if (input)
       {
+      if (input && !(flags & AUDCLNT_BUFFERFLAGS_SILENT) &&
+          (fadeInNextPacket || (flags & (AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY |
+                                         AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR))))
+      {
+        boundarySamples.assign(input, input + bytes);
+        PcmBoundarySmoother::FadeInHead(boundarySamples.data(), frames, fmt_.channels,
+                                        fmt_.bits, fmt_.isFloat);
+        input = boundarySamples.data();
+        fadeInNextPacket = false;
+      }
+
         contentDetector_.Observe(input, frames);
         const bool isAudioActive = contentDetector_.IsAudioActive();
         audioActive_.store(isAudioActive, std::memory_order_relaxed);
@@ -181,6 +195,7 @@ void WasapiCapture::ThreadProc()
         const size_t written = ring_->WriteAligned(input, bytes, bpf);
         if (written < bytes)
         {
+          fadeInNextPacket = true;
           droppedFrames += (bytes - written) / bpf;
           if (droppedFrames <= frames || (droppedFrames % 48000) < frames)
             std::fprintf(stderr,
@@ -205,6 +220,49 @@ void WasapiCapture::ThreadProc()
         multichannelActive_.store(contentDetector_.IsMultichannelActive(), std::memory_order_relaxed);
         const size_t written = ring_->WriteAligned(missingDataZeros.data(), bytes, bpf);
         if (written < bytes)
+        {
+          fadeInNextPacket = true;
+          droppedFrames += (bytes - written) / bpf;
+          if (droppedFrames <= frames || (droppedFrames % 48000) < frames)
+            std::fprintf(stderr,
+                         "[WasapiCapture] ring overflow dropped %llu capture frames in total.\n",
+                         static_cast<unsigned long long>(droppedFrames));
+        }
+      }
+      capture_->ReleaseBuffer(frames);
+    }
+  };
+
+  if (isEventDriven_ && dataEvent_)
+  {
+    HANDLE waits[2] = { dataEvent_, stopEvent_ };
+    while (running_.load(std::memory_order_relaxed))
+    {
+      const DWORD waitResult = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+      if (waitResult == WAIT_OBJECT_0 + 1) // stop
+        break;
+      if (waitResult != WAIT_OBJECT_0)
+      {
+        std::fprintf(stderr, "[WasapiCapture] event wait failed: %lu\n", GetLastError());
+        break;
+      }
+      drain();
+    }
+  }
+  else
+  {
+    // Polled loopback fallback with 1 ms high-resolution timer
+    while (running_.load(std::memory_order_relaxed))
+    {
+      if (WaitForSingleObject(stopEvent_, 1) == WAIT_OBJECT_0)
+        break;
+      drain();
+    }
+  }
+
+  if (mmcss) AvRevertMmThreadCharacteristics(mmcss);
+}
+
         {
           droppedFrames += (bytes - written) / bpf;
           if (droppedFrames <= frames || (droppedFrames % 48000) < frames)

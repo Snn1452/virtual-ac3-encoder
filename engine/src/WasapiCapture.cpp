@@ -138,7 +138,7 @@ void WasapiCapture::ThreadProc()
         ++captureDiscontinuities;
         if (captureDiscontinuities == 1 || (captureDiscontinuities % 100) == 0)
           std::fprintf(stderr,
-                       "[WasapiCapture] WASAPI reported %llu data discontinuities.\\n",
+                       "[WasapiCapture] WASAPI reported %llu data discontinuities.\n",
                        static_cast<unsigned long long>(captureDiscontinuities));
       }
       if (flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR)
@@ -146,7 +146,7 @@ void WasapiCapture::ThreadProc()
         ++captureTimestampErrors;
         if (captureTimestampErrors == 1 || (captureTimestampErrors % 100) == 0)
           std::fprintf(stderr,
-                       "[WasapiCapture] WASAPI reported %llu timestamp errors.\\n",
+                       "[WasapiCapture] WASAPI reported %llu timestamp errors.\n",
                        static_cast<unsigned long long>(captureTimestampErrors));
       }
       const uint8_t* input = data;
@@ -184,7 +184,7 @@ void WasapiCapture::ThreadProc()
           droppedFrames += (bytes - written) / bpf;
           if (droppedFrames <= frames || (droppedFrames % 48000) < frames)
             std::fprintf(stderr,
-                         "[WasapiCapture] ring overflow dropped %llu capture frames in total.\\n",
+                         "[WasapiCapture] ring overflow dropped %llu capture frames in total.\n",
                          static_cast<unsigned long long>(droppedFrames));
         }
         // A normal (non-SILENT) WASAPI packet is a useful wakeup even if the software
@@ -209,7 +209,7 @@ void WasapiCapture::ThreadProc()
           droppedFrames += (bytes - written) / bpf;
           if (droppedFrames <= frames || (droppedFrames % 48000) < frames)
             std::fprintf(stderr,
-                         "[WasapiCapture] ring overflow dropped %llu capture frames in total.\\n",
+                         "[WasapiCapture] ring overflow dropped %llu capture frames in total.\n",
                          static_cast<unsigned long long>(droppedFrames));
         }
       }

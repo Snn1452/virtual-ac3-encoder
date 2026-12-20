@@ -168,8 +168,9 @@ TEST_CASE("PCM boundary smoothing ramps partial underruns and resumed audio") {
   PcmBoundarySmoother::FadeOutTail(reinterpret_cast<uint8_t*>(samples.data()), 8, 2, 32, true);
   CHECK(samples[0] < 0.5f);
   CHECK(samples[1] == samples[0]);
-  CHECK(samples[14] > samples[12]);
-  CHECK(samples[14] == 0.0625f);
+  CHECK(samples[12] > samples[14]);
+  CHECK(samples[12] == 0.0625f);
+  CHECK(samples[14] == 0.0f);
   CHECK(samples[15] == samples[14]);
 
   samples.fill(0.5f);

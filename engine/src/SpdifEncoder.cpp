@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -403,10 +404,16 @@ bool SpdifEncoder::FeedFilter(const uint8_t* in)
     if (rc == AVERROR(EAGAIN) || rc == AVERROR_EOF)
       break;
     if (rc < 0) { LogAv("av_buffersink_get_frame", rc); return false; }
-    int w = av_audio_fifo_write(fifo_, reinterpret_cast<void**>(filtFrame_->data),
-                                filtFrame_->nb_samples);
+    const int frameSamples = filtFrame_->nb_samples;
+    int w = av_audio_fifo_write(fifo_, reinterpret_cast<void**>(filtFrame_->data), frameSamples);
     av_frame_unref(filtFrame_);
     if (w < 0) { LogAv("av_audio_fifo_write", w); return false; }
+    if (w != frameSamples)
+    {
+      std::fprintf(stderr, "[SpdifEncoder] surround filter FIFO accepted %d of %d samples.\\n",
+                   w, frameSamples);
+      return false;
+    }
   }
   return true;
 }
@@ -468,6 +475,12 @@ int SpdifEncoder::EncodePacket(const uint8_t* in, uint8_t* outBuf, int outSize)
       const uint8_t* inPlanes[1] = { in };
       int got = swr_convert(swr_, frame_->data, frame_->nb_samples, inPlanes, framesPerPacket_);
       if (got < 0) { LogAv("swr_convert", got); return -1; }
+      if (got != framesPerPacket_)
+      {
+        std::fprintf(stderr, "[SpdifEncoder] resampler produced %d of %d required PCM frames.\\n",
+                     got, framesPerPacket_);
+        return -1;
+      }
     }
   }
   else
@@ -477,6 +490,12 @@ int SpdifEncoder::EncodePacket(const uint8_t* in, uint8_t* outBuf, int outSize)
     const uint8_t* inPlanes[1] = { in };
     int got = swr_convert(swr_, frame_->data, frame_->nb_samples, inPlanes, framesPerPacket_);
     if (got < 0) { LogAv("swr_convert", got); return -1; }
+    if (got != framesPerPacket_)
+    {
+      std::fprintf(stderr, "[SpdifEncoder] resampler produced %d of %d required PCM frames.\\n",
+                   got, framesPerPacket_);
+      return -1;
+    }
   }
 
   if (usedUpmixFilter && codecCtx_->ch_layout.nb_channels >= 6)
@@ -690,13 +709,21 @@ void SpdifEncoder::ExtractStereo(const uint8_t* in, uint8_t* out) const
 
 int SpdifEncoder::OnWritePacket(const uint8_t* buf, int buf_size)
 {
-  int n = buf_size;
-  if (writeLen_ + n > writeCap_)
-    n = writeCap_ - writeLen_;
-  if (n > 0)
+  if (!writeDst_)
+    return buf_size;
+  if (!buf || buf_size < 0 || writeLen_ < 0 || writeLen_ > writeCap_ ||
+      buf_size > writeCap_ - writeLen_)
   {
-    std::memcpy(writeDst_ + writeLen_, buf, static_cast<size_t>(n));
-    writeLen_ += n;
+    std::fprintf(stderr,
+                 "[SpdifEncoder] IEC 61937 muxer write exceeded the burst buffer (%d bytes used, %d bytes requested, %d-byte capacity).\\n",
+                 writeLen_, buf_size, writeCap_);
+    return AVERROR(EIO);
+  }
+
+  if (buf_size > 0)
+  {
+    std::memcpy(writeDst_ + writeLen_, buf, static_cast<size_t>(buf_size));
+    writeLen_ += buf_size;
   }
   return buf_size;
 }

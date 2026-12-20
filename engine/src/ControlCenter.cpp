@@ -1198,7 +1198,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR pCmdLine, int) {
             if (ImGui::Combo("Stereo Upmix", &g_upmixMode, upmixes, IM_ARRAYSIZE(upmixes))) {
                 TriggerApplySettings();
             }
-            ImGui::TextDisabled("Auto uses PCM for front-only stereo or center-only mono; any LFE/surround content or center mixed with another channel uses the selected bitstream.");
+            ImGui::TextDisabled("Auto uses PCM only for paired Front Left/Right stereo; isolated speaker channels and multichannel content use the selected bitstream.");
             ImGui::TextDisabled("Off disables generated surround channels only; it does not disable the selected encoder.");
 
             ImGui::Spacing();

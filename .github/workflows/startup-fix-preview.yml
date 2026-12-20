@@ -115,7 +115,7 @@ jobs:
           **Pre-release build for the audio-startup fix.**
 
           This build is produced from branch `fix/audio-startup-burst-validity` at commit `$env:GITHUB_SHA`.
-          It preserves the existing 750 ms idle-stop and 64 ms receiver pre-roll behaviour. It is intended for testing the DTS/AC-3 startup-noise fix and is not a stable release.
+          It preserves the 750 ms idle-stop, uses 256 ms of valid encoded-silence receiver pre-roll, and keeps isolated speaker tests (including the Windows 5.1 test) on the selected DTS/AC-3 route. Auto uses PCM only for a paired Front Left/Right stereo signal. It is intended for testing and is not a stable release.
 
           ## Downloads
           - **$([System.IO.Path]::GetFileName($exe))** — installer.

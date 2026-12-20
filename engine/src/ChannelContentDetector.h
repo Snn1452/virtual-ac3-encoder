@@ -147,7 +147,8 @@ private:
     if (!interleaved || frames == 0)
       return false;
 
-    bool frontActive = false;
+    bool frontLeftActive = false;
+    bool frontRightActive = false;
     bool centerActive = false;
     bool discreteOtherActive = false;
     unsigned channelIndex = 0;
@@ -162,8 +163,10 @@ private:
       const bool active = IsChannelActive(interleaved, frames, channelIndex);
       if (active)
       {
-        if (speaker == kFrontLeft || speaker == kFrontRight)
-          frontActive = true;
+        if (speaker == kFrontLeft)
+          frontLeftActive = true;
+        else if (speaker == kFrontRight)
+          frontRightActive = true;
         else if (speaker == kFrontCenter)
           centerActive = true;
         else
@@ -172,10 +175,10 @@ private:
       ++channelIndex;
     }
 
-    // FL/FR-only content is stereo. A center-only mono source can be folded to
-    // stereo PCM. LFE/surround activity, or center mixed with any other channel,
-    // requires the multichannel encoder so no discrete content is thrown away.
-    return discreteOtherActive || (centerActive && frontActive);
+    // PCM is reserved for a real front stereo pair. A single active speaker
+    // (including FL, FR or Center) is a discrete channel test/source and must
+    // retain its speaker position through the multichannel encoder.
+    return discreteOtherActive || centerActive || (frontLeftActive != frontRightActive);
   }
 
   AudioActivityDetector audioActivity_;

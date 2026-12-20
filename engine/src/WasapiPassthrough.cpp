@@ -418,7 +418,7 @@ bool WasapiPassthrough::EncodeIntoBuffer(BYTE* out, bool& shouldStop)
           ++inputUnderrunCount_;
           if (inputUnderrunCount_ == 1 || (inputUnderrunCount_ % 100) == 0)
             std::fprintf(stderr,
-                         "[WasapiPassthrough] capture underrun: %zu of %d PCM frames available; padding the missing frames with silence.\\n",
+                         "[WasapiPassthrough] capture underrun: %zu of %d PCM frames available; padding the missing frames with silence.\n",
                          readFrames, framesPerPacket_);
           if (readFrames > 0)
             PcmBoundarySmoother::FadeOutTail(staging_.data(), readFrames, capFmt_.channels,

@@ -8,6 +8,17 @@
 #include <cstring>
 #include <cstdint>
 
+TEST_CASE("bitstream idle policy optionally keeps the carrier running through silence")
+{
+  CHECK(AudioActivityDetector::ShouldStopBitstream(true, false));
+  CHECK_FALSE(AudioActivityDetector::ShouldStopBitstream(false, false));
+  CHECK_FALSE(AudioActivityDetector::ShouldStopBitstream(true, true));
+  CHECK_FALSE(AudioActivityDetector::ShouldStopBitstream(false, true));
+
+  const Config config;
+  CHECK(config.stopBitstreamDuringSilence);
+}
+
 TEST_CASE("audio activity ignores digital silence and one-LSB integer dither")
 {
   AudioActivityDetector detector;

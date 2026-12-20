@@ -67,6 +67,7 @@ struct Config
   // multichannel content use the selected bitstream to preserve speaker positions.
   // Manual modes remain available: "dts", "ac3", and "pcm".
   std::string outputMode = "auto";
+  bool stopBitstreamDuringSilence = true; // Stop the encoded carrier after the configured silence timeout.
   bool autoEncodeIsolatedSpeakers = true;
   bool extendedReceiverWarmup = true;
   int64_t dtsBitRate = 1536000; // DTS Core: 1536000 (full-rate 1.5 Mbps) or 768000 (half-rate)

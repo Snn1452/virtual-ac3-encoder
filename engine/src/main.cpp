@@ -95,6 +95,7 @@ static void LoadConfigFile(const std::string& path, Config& c)
     else if (k == "out_spdif") c.outAutoSpdif = truthy(v);
     else if (k == "upmix")     c.upmix = v;
     else if (k == "output_mode") c.outputMode = v;
+    else if (k == "stop_bitstream_during_silence") c.stopBitstreamDuringSilence = truthy(v);
     else if (k == "auto_encode_isolated_speakers") c.autoEncodeIsolatedSpeakers = truthy(v);
     else if (k == "extended_receiver_warmup") c.extendedReceiverWarmup = truthy(v);
     else if (k == "dts_rate")
@@ -409,6 +410,8 @@ int main(int argc, char** argv)
       pp.bitRate = c.bitRate;
       pp.dtsBitRate = c.dtsBitRate;
       pp.safeFrames = effectiveSafe;
+      pp.silenceTimeoutMs = 750;
+      pp.stopBitstreamDuringSilence = c.stopBitstreamDuringSilence;
       pp.receiverPrerollMs = c.extendedReceiverWarmup ? 256u : 64u;
       pp.audioDataEvent = capture->AudioDataEvent();
       if (c.upmix == "always")
@@ -550,6 +553,12 @@ int main(int argc, char** argv)
         // through the selected multichannel encoder instead of repeatedly going silent.
         if (desiredRoute == Route::Pcm && pcmUnavailable)
           desiredRoute = Route::Encoded;
+      }
+      else if (!c.stopBitstreamDuringSilence && activeRoute == Route::Encoded)
+      {
+        // Keep the last encoded route alive through silence when idle-stop is disabled.
+        // PCM-only Auto playback still releases its PCM route.
+        desiredRoute = Route::Encoded;
       }
 
       if (desiredRoute == activeRoute)

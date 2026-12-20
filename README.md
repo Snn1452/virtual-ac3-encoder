@@ -14,7 +14,7 @@ A real-time Windows 10/11 software implementation of **Dolby Digital Live (DDL)*
 | Feature | Details |
 | :--- | :--- |
 | **Multi-Format Digital Output** | Automatic uncompressed PCM Stereo 2.0 for paired Front Left/Right stereo, with DTS Core 5.1 or Dolby Digital AC-3 5.1 for isolated speaker-channel and multichannel content; both codecs remain manually selectable. |
-| **Automatic Bitstream Idle** | Starts DTS/AC-3 only when audible PCM arrives; stops the IEC 61937 stream after `750 ms` of digital silence and restarts automatically with a short receiver-lock pre-roll. |
+| **Optional Bitstream Idle** | Optionally stops DTS/AC-3 after `750 ms` of digital silence to release the optical carrier; disable the setting to keep sending encoded silence continuously, as in the original always-on behaviour. |
 | **Smart Multi-Layout Upmixing (`5.1` / `3.1` / `3.0` / `2.1`)** | **Dynamic Surround 5.1** (auto-detects stereo inside 5.1 streams and upmixes to all 6 speakers while passing true discrete 5.1 untouched), **Front Stage 3.1** (`FL+FR+C+LFE`), **Front Stage 3.0** (`FL+FR+C`, ideal for 3.0 HDMI ARC soundbars), **Stereo + Sub 2.1** (`FL+FR+LFE`), **Always 5.1 / 3.1**, or **Off**. |
 | **Dolby Control Center (DX11 GUI)** | Hardware-accelerated **Dear ImGui + DirectX 11** dark studio UI with **60 FPS 6-channel VU meters** (peak hold + dB readouts), per-speaker level trims (`-60 dB` to `0 dB` + mute), live hot-reload (zero audio interruption when changing modes/trims), and system tray integration. |
 | **5-Tier Latency Presets** | **Extreme** (`~3 ms`), **Fast** (`~7 ms`), **Balanced** (`~12 ms`, default), **Safe** (`~20 ms`), and **Relaxed** (`~35 ms`), backed by a lock-free SPSC ring buffer and master-clock drift compensation. |
@@ -158,9 +158,9 @@ The PCM stereo path preserves the paired Front Left/Right channels at unity; iso
 
 ### Automatic S/PDIF Idle
 
-The engine remains armed while its PCM input is silent, but it does not start the exclusive IEC 61937 render stream until audio rises above the digital-silence floor (approximately **-90 dBFS**). While transmitting, short pauses are bridged; after **750 ms** of continuous digital silence the WASAPI stream is stopped, so the receiver no longer sees a continuous DTS/AC-3 carrier. When audio returns, the input ring is re-primed and valid encoded silence is sent before program audio resumes. **Extended receiver warm-up** selects approximately **256 ms**; when disabled, the previous **64 ms** setting is used.
+**Stop DTS/AC-3 during silence** controls whether the idle gate is used. When enabled, the engine waits for audible PCM, bridges short pauses, and stops the exclusive IEC 61937 stream after **750 ms** of digital silence. When disabled, the engine starts the selected DTS/AC-3 carrier immediately and continues sending valid encoded silence while no audio is playing; incoming PCM then enters that same uninterrupted bitstream. In Auto mode, the last active encoded route is preserved across silence, while a PCM-only stereo route is still released normally. **Extended receiver warm-up** applies when the idle gate is enabled and the bitstream must be restarted; it selects approximately **256 ms**, or **64 ms** when disabled.
 
-This idle gate is independent of **Stereo Upmix**: **Off** disables generated surround channels, not the selected DTS/AC-3 encoder.
+The idle-gate option is independent of **Stereo Upmix**. Disabling Stereo Upmix does not stop or disable DTS/AC-3 encoding.
 
 ### Speaker Level Trims & Master Release
 - **6-Speaker Trims (`FL`, `FR`, `C`, `LFE`, `SL`, `SR`)**: Adjust any speaker from `-60 dB` to `0 dB` or toggle **Mute** in real time while audio is playing.

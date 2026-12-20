@@ -91,6 +91,7 @@ int g_latencyPreset = 2; // 0=Extreme, 1=Fast, 2=Balanced, 3=Safe, 4=Relaxed
 int g_upmixMode = 6; // default: preserve source channels, no upmix
 bool g_autoEncodeIsolatedSpeakers = true;
 bool g_extendedReceiverWarmup = true;
+bool g_stopBitstreamDuringSilence = true;
 bool g_loopback = true;
 bool g_outAutoSpdif = true;
 int  g_reloadId = 1;
@@ -415,6 +416,7 @@ void SaveConfiguration(int reloadId = 0) {
     cfg["loopback"] = g_loopback ? "1" : "0";
     cfg["auto_encode_isolated_speakers"] = g_autoEncodeIsolatedSpeakers ? "1" : "0";
     cfg["extended_receiver_warmup"] = g_extendedReceiverWarmup ? "1" : "0";
+    cfg["stop_bitstream_during_silence"] = g_stopBitstreamDuringSilence ? "1" : "0";
 
     if (g_outputMode == 0) {
         cfg["output_mode"] = "auto";
@@ -485,6 +487,7 @@ void LoadConfiguration() {
     };
     g_autoEncodeIsolatedSpeakers = parseBoolSetting("auto_encode_isolated_speakers", true);
     g_extendedReceiverWarmup = parseBoolSetting("extended_receiver_warmup", true);
+    g_stopBitstreamDuringSilence = parseBoolSetting("stop_bitstream_during_silence", true);
 
     const std::string dtsR = cfg["dts_rate"];
     g_dtsBitrate = (dtsR == "half" || dtsR == "768000" || dtsR == "768k") ? 1 : 0;
@@ -1179,6 +1182,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR pCmdLine, int) {
             }
 
             if (g_outputMode != 4) {
+                if (ImGui::Checkbox("Stop DTS/AC-3 during silence", &g_stopBitstreamDuringSilence))
+                    TriggerApplySettings();
+                ImGui::TextDisabled(g_stopBitstreamDuringSilence
+                    ? "On: stop the encoded optical stream after 750 ms of digital silence."
+                    : "Off: keep sending valid encoded silence continuously, even when no audio is playing.");
+
                 if (ImGui::Checkbox("Extended receiver warm-up (256 ms)", &g_extendedReceiverWarmup))
                     TriggerApplySettings();
                 ImGui::TextDisabled("Off uses 64 ms. This affects every DTS/AC-3 start, including rear-channel playback.");

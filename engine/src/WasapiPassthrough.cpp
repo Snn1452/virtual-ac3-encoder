@@ -436,7 +436,8 @@ bool WasapiPassthrough::EncodeIntoBuffer(BYTE* out, bool& shouldStop)
     burstOffset_ += bytesToCopy;
   }
 
-  shouldStop = !activity_.IsActive();
+  shouldStop = AudioActivityDetector::ShouldStopBitstream(params_.stopBitstreamDuringSilence,
+                                                          activity_.IsActive());
   return hadInput;
 }
 
@@ -483,18 +484,27 @@ bool WasapiPassthrough::StartOutput()
   burstOffset_ = burstBytes_;
   activity_.Reset();
 
-  if (!AudioActivityDetector::HasSignal(staging_.data(), static_cast<size_t>(framesPerPacket_),
-                                        capFmt_.channels, capFmt_.bits, capFmt_.isFloat))
+  if (params_.stopBitstreamDuringSilence)
   {
-    std::fprintf(stderr,
-                 "[WasapiPassthrough] capture event reached output startup, but the first %d-frame packet "
-                 "was below the audio threshold (%u ch, %u-bit %s).\n",
-                 framesPerPacket_, capFmt_.channels, capFmt_.bits,
-                 capFmt_.isFloat ? "float" : "integer");
-    return false;
+    if (!AudioActivityDetector::HasSignal(staging_.data(), static_cast<size_t>(framesPerPacket_),
+                                          capFmt_.channels, capFmt_.bits, capFmt_.isFloat))
+    {
+      std::fprintf(stderr,
+                   "[WasapiPassthrough] capture event reached output startup, but the first %d-frame packet "
+                   "was below the audio threshold (%u ch, %u-bit %s).\n",
+                   framesPerPacket_, capFmt_.channels, capFmt_.bits,
+                   capFmt_.isFloat ? "float" : "integer");
+      return false;
+    }
+    activity_.Observe(staging_.data(), static_cast<size_t>(framesPerPacket_),
+                      capFmt_.channels, capFmt_.bits, capFmt_.isFloat);
   }
-  activity_.Observe(staging_.data(), static_cast<size_t>(framesPerPacket_),
-                    capFmt_.channels, capFmt_.bits, capFmt_.isFloat);
+  else
+  {
+    // The carrier is deliberately continuous; start with valid digital silence
+    // and let the same encoder stream transition into captured PCM when it arrives.
+    activity_.Reset();
+  }
 
   const uint32_t receiverLockPrerollMs = std::max<uint32_t>(1, params_.receiverPrerollMs);
   const uint64_t prerollFrames =
@@ -527,7 +537,7 @@ bool WasapiPassthrough::StartOutput()
     return false;
   }
 
-  if (!activity_.IsActive() || shouldStop)
+  if (params_.stopBitstreamDuringSilence && (!activity_.IsActive() || shouldStop))
   {
     std::fprintf(stderr,
                  "[WasapiPassthrough] startup pre-roll contained no active PCM; output remains armed. "
@@ -555,8 +565,13 @@ bool WasapiPassthrough::StartOutput()
       ++ms->frameCounter;
   }
 
-  std::printf("[WasapiPassthrough] audible input detected; %s stream started (256 ms receiver pre-roll).\n",
-              params_.codec == SpdifEncoder::Codec::DTS ? "DTS" : "AC-3");
+  if (params_.stopBitstreamDuringSilence)
+    std::printf("[WasapiPassthrough] audible input detected; %s stream started (%u ms receiver pre-roll).\n",
+                params_.codec == SpdifEncoder::Codec::DTS ? "DTS" : "AC-3",
+                receiverLockPrerollMs);
+  else
+    std::printf("[WasapiPassthrough] continuous %s bitstream started; encoded silence is sent while idle.\n",
+                params_.codec == SpdifEncoder::Codec::DTS ? "DTS" : "AC-3");
   return true;
 }
 
@@ -602,7 +617,11 @@ bool WasapiPassthrough::Start()
   SetMeterActive(false);
 
   thread_ = std::thread(&WasapiPassthrough::ThreadProc, this);
-  std::printf("[WasapiPassthrough] armed; waiting for audible input before starting S/PDIF.\n");
+  if (params_.stopBitstreamDuringSilence)
+    std::printf("[WasapiPassthrough] armed; waiting for audible input before starting S/PDIF.\n");
+  else
+    std::printf("[WasapiPassthrough] starting continuous %s bitstream, including digital silence.\n",
+                params_.codec == SpdifEncoder::Codec::DTS ? "DTS" : "AC-3");
   return true;
 }
 
@@ -649,6 +668,14 @@ void WasapiPassthrough::ThreadProc()
   {
     if (!outputStarted)
     {
+      if (!params_.stopBitstreamDuringSilence)
+      {
+        outputStarted = StartOutput();
+        if (!outputStarted && WaitForSingleObject(stopEvent_, 50) == WAIT_OBJECT_0)
+          break;
+        continue;
+      }
+
       bool foundAudio = false;
       while (ring_->BytesAvailable() >= packetBytes)
       {

@@ -33,6 +33,11 @@ public:
 
   bool IsActive() const noexcept { return active_; }
 
+  static constexpr bool ShouldStopBitstream(bool stopDuringSilence, bool audioActive) noexcept
+  {
+    return stopDuringSilence && !audioActive;
+  }
+
   bool Observe(const uint8_t* interleaved, size_t frames, size_t channels,
                unsigned bitsPerSample, bool isFloat) noexcept
   {

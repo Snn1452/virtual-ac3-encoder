@@ -118,6 +118,9 @@ void WasapiCapture::ThreadProc()
   const size_t bpf = fmt_.bytesPerFrame();
   std::vector<uint8_t> normalizedSamples;
   bool loggedAlignmentCorrection = false;
+  uint64_t captureDiscontinuities = 0;
+  uint64_t captureTimestampErrors = 0;
+  uint64_t droppedFrames = 0;
 
   auto drain = [&]() {
     UINT32 packet = 0;
@@ -130,6 +133,22 @@ void WasapiCapture::ThreadProc()
         break;
 
       const size_t bytes = static_cast<size_t>(frames) * bpf;
+      if (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY)
+      {
+        ++captureDiscontinuities;
+        if (captureDiscontinuities == 1 || (captureDiscontinuities % 100) == 0)
+          std::fprintf(stderr,
+                       "[WasapiCapture] WASAPI reported %llu data discontinuities.\\n",
+                       static_cast<unsigned long long>(captureDiscontinuities));
+      }
+      if (flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR)
+      {
+        ++captureTimestampErrors;
+        if (captureTimestampErrors == 1 || (captureTimestampErrors % 100) == 0)
+          std::fprintf(stderr,
+                       "[WasapiCapture] WASAPI reported %llu timestamp errors.\\n",
+                       static_cast<unsigned long long>(captureTimestampErrors));
+      }
       const uint8_t* input = data;
       if (!(flags & AUDCLNT_BUFFERFLAGS_SILENT) && input &&
           PcmSampleNormalizer::NormalizeIfRightAligned(input, frames, fmt_.channels,
@@ -160,6 +179,14 @@ void WasapiCapture::ThreadProc()
         audioActive_.store(isAudioActive, std::memory_order_relaxed);
         multichannelActive_.store(contentDetector_.IsMultichannelActive(), std::memory_order_relaxed);
         const size_t written = ring_->WriteAligned(input, bytes, bpf);
+        if (written < bytes)
+        {
+          droppedFrames += (bytes - written) / bpf;
+          if (droppedFrames <= frames || (droppedFrames % 48000) < frames)
+            std::fprintf(stderr,
+                         "[WasapiCapture] ring overflow dropped %llu capture frames in total.\\n",
+                         static_cast<unsigned long long>(droppedFrames));
+        }
         // A normal (non-SILENT) WASAPI packet is a useful wakeup even if the software
         // activity detector rejects its level/format. The passthrough consumer verifies
         // actual sample activity before starting the IEC 61937 carrier.
@@ -176,7 +203,15 @@ void WasapiCapture::ThreadProc()
         contentDetector_.Observe(missingDataZeros.data(), frames);
         audioActive_.store(contentDetector_.IsAudioActive(), std::memory_order_relaxed);
         multichannelActive_.store(contentDetector_.IsMultichannelActive(), std::memory_order_relaxed);
-        ring_->WriteAligned(missingDataZeros.data(), bytes, bpf);
+        const size_t written = ring_->WriteAligned(missingDataZeros.data(), bytes, bpf);
+        if (written < bytes)
+        {
+          droppedFrames += (bytes - written) / bpf;
+          if (droppedFrames <= frames || (droppedFrames % 48000) < frames)
+            std::fprintf(stderr,
+                         "[WasapiCapture] ring overflow dropped %llu capture frames in total.\\n",
+                         static_cast<unsigned long long>(droppedFrames));
+        }
       }
       capture_->ReleaseBuffer(frames);
     }

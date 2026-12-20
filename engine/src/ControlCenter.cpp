@@ -89,6 +89,8 @@ int g_dtsBitrate = 0; // 0=Full 1536k, 1=Half 768k
 int g_ac3Bitrate = 0; // 0=640k, 1=448k
 int g_latencyPreset = 2; // 0=Extreme, 1=Fast, 2=Balanced, 3=Safe, 4=Relaxed
 int g_upmixMode = 6; // default: preserve source channels, no upmix
+bool g_autoEncodeIsolatedSpeakers = true;
+bool g_extendedReceiverWarmup = true;
 bool g_loopback = true;
 bool g_outAutoSpdif = true;
 int  g_reloadId = 1;
@@ -411,6 +413,8 @@ void SaveConfiguration(int reloadId = 0) {
 
     cfg.erase("in");
     cfg["loopback"] = g_loopback ? "1" : "0";
+    cfg["auto_encode_isolated_speakers"] = g_autoEncodeIsolatedSpeakers ? "1" : "0";
+    cfg["extended_receiver_warmup"] = g_extendedReceiverWarmup ? "1" : "0";
 
     if (g_outputMode == 0) {
         cfg["output_mode"] = "auto";
@@ -473,6 +477,14 @@ void LoadConfiguration() {
     else if (mode == "ac3") g_outputMode = 3;
     else if (mode == "pcm") g_outputMode = 4;
     else g_outputMode = 0;
+
+    const auto parseBoolSetting = [&cfg](const char* key, bool defaultValue) {
+        const auto it = cfg.find(key);
+        if (it == cfg.end()) return defaultValue;
+        return it->second == "1" || it->second == "true" || it->second == "yes";
+    };
+    g_autoEncodeIsolatedSpeakers = parseBoolSetting("auto_encode_isolated_speakers", true);
+    g_extendedReceiverWarmup = parseBoolSetting("extended_receiver_warmup", true);
 
     const std::string dtsR = cfg["dts_rate"];
     g_dtsBitrate = (dtsR == "half" || dtsR == "768000" || dtsR == "768k") ? 1 : 0;
@@ -1158,6 +1170,18 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR pCmdLine, int) {
                     }
                 }
                 TriggerApplySettings();
+            }
+
+            if (g_outputMode == 0 || g_outputMode == 1) {
+                if (ImGui::Checkbox("Preserve isolated speaker positions in Auto", &g_autoEncodeIsolatedSpeakers))
+                    TriggerApplySettings();
+                ImGui::TextDisabled("Off restores previous Auto routing for isolated front/center signals; rear and LFE remain encoded.");
+            }
+
+            if (g_outputMode != 4) {
+                if (ImGui::Checkbox("Extended receiver warm-up (256 ms)", &g_extendedReceiverWarmup))
+                    TriggerApplySettings();
+                ImGui::TextDisabled("Off uses 64 ms. This affects every DTS/AC-3 start, including rear-channel playback.");
             }
 
             // Bitrates

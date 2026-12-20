@@ -496,12 +496,15 @@ bool WasapiPassthrough::StartOutput()
   activity_.Observe(staging_.data(), static_cast<size_t>(framesPerPacket_),
                     capFmt_.channels, capFmt_.bits, capFmt_.isFloat);
 
-  constexpr uint32_t kReceiverLockPrerollMs = 256;
+  const uint32_t receiverLockPrerollMs = std::max<uint32_t>(1, params_.receiverPrerollMs);
   const uint64_t prerollFrames =
-      (static_cast<uint64_t>(capFmt_.sampleRate) * kReceiverLockPrerollMs + 999u) / 1000u;
-  startupPrerollBurstsRemaining_ = static_cast<uint32_t>(
+      (static_cast<uint64_t>(capFmt_.sampleRate) * receiverLockPrerollMs + 999u) / 1000u;
+  const uint32_t prerollBursts = static_cast<uint32_t>(
       std::max<uint64_t>(1, (prerollFrames + static_cast<uint64_t>(framesPerPacket_) - 1) /
                                static_cast<uint64_t>(framesPerPacket_)));
+  startupPrerollBurstsRemaining_ = prerollBursts;
+  std::printf("[WasapiPassthrough] receiver pre-roll: %u ms (%u codec burst(s)).\n",
+              receiverLockPrerollMs, prerollBursts);
 
   BYTE* out = nullptr;
   HRESULT hr = render_->GetBuffer(bufferFrames_, &out);

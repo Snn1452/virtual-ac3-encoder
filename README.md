@@ -148,8 +148,9 @@ The capture path reads both the container width and the valid-bit width reported
 In **Auto (PCM/DTS)** mode, the endpoint's reported channel count is not treated as the source channel count. Shared-mode virtual endpoints commonly expose a fixed 5.1 mix format even when an application is playing stereo. The engine therefore examines actual PCM samples mapped through the speaker channel mask:
 
 - Paired Front Left + Front Right content, with all other speakers silent: send ordinary uncompressed stereo PCM without surround encoding.
-- An isolated Front Left, Front Right or Center signal: send the selected multichannel bitstream so a single-speaker test remains on its actual speaker.
-- Any active LFE or surround channel, or any combination containing Center: send the selected multichannel bitstream (DTS by default).
+- An isolated Front Left, Front Right or Center signal: by default send the selected multichannel bitstream so a single-speaker test remains on its actual speaker. The **Preserve isolated speaker positions in Auto** option can be disabled to restore the previous routing, where isolated front/Center signals use PCM.
+- Any active LFE or surround channel: always send the selected multichannel bitstream (DTS by default), regardless of the isolated-speaker option.
+- **Extended receiver warm-up** is independently optional: enabled sends approximately 256 ms of valid encoded silence before playback; disabled restores the previous 64 ms warm-up.
 - Channel activity is measured as per-channel RMS over each capture packet (−78 dBFS threshold), not by a single non-zero sample. A five-second multichannel hold avoids route flapping during short gaps.
 - Unknown or inconsistent multichannel speaker masks: fail safe to encoded multichannel output rather than silently downmixing unknown channels. For automatic routing, use an input endpoint with a valid speaker mask (for example, standard VB-CABLE **CABLE Input** configured as 5.1); a DirectOut/zero-mask endpoint such as some 16-channel Line Out pins is intentionally treated as unknown.
 
@@ -157,7 +158,7 @@ The PCM stereo path preserves the paired Front Left/Right channels at unity; iso
 
 ### Automatic S/PDIF Idle
 
-The engine remains armed while its PCM input is silent, but it does not start the exclusive IEC 61937 render stream until audio rises above the digital-silence floor (approximately **-90 dBFS**). While transmitting, short pauses are bridged; after **750 ms** of continuous digital silence the WASAPI stream is stopped, so the receiver no longer sees a continuous DTS/AC-3 carrier. When audio returns, the input ring is re-primed and approximately **256 ms** of valid encoded silence is sent first to give the receiver time to wake and reacquire the bitstream before program audio resumes.
+The engine remains armed while its PCM input is silent, but it does not start the exclusive IEC 61937 render stream until audio rises above the digital-silence floor (approximately **-90 dBFS**). While transmitting, short pauses are bridged; after **750 ms** of continuous digital silence the WASAPI stream is stopped, so the receiver no longer sees a continuous DTS/AC-3 carrier. When audio returns, the input ring is re-primed and valid encoded silence is sent before program audio resumes. **Extended receiver warm-up** selects approximately **256 ms**; when disabled, the previous **64 ms** setting is used.
 
 This idle gate is independent of **Stereo Upmix**: **Off** disables generated surround channels, not the selected DTS/AC-3 encoder.
 

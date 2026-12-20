@@ -21,13 +21,15 @@ public:
 
   void Configure(unsigned channels, unsigned sampleRate, uint32_t channelMask,
                  unsigned bitsPerSample, bool isFloat,
-                 uint32_t multichannelHoldMs = kDefaultMultichannelHoldMs) noexcept
+                 uint32_t multichannelHoldMs = kDefaultMultichannelHoldMs,
+                 bool encodeIsolatedSpeakers = true) noexcept
   {
     channels_ = channels;
     sampleRate_ = sampleRate;
     channelMask_ = channelMask;
     bitsPerSample_ = bitsPerSample;
     isFloat_ = isFloat;
+    encodeIsolatedSpeakers_ = encodeIsolatedSpeakers;
 
     const uint64_t holdProduct = static_cast<uint64_t>(sampleRate_) * multichannelHoldMs;
     multichannelHoldFrames_ = std::max<uint64_t>(1, (holdProduct + 999u) / 1000u);
@@ -175,9 +177,14 @@ private:
       ++channelIndex;
     }
 
-    // PCM is reserved for a real front stereo pair. A single active speaker
-    // (including FL, FR or Center) is a discrete channel test/source and must
-    // retain its speaker position through the multichannel encoder.
+    if (!encodeIsolatedSpeakers_)
+    {
+      // Previous Auto behaviour: isolated FL/FR and Center-only signals use PCM.
+      const bool frontActive = frontLeftActive || frontRightActive;
+      return discreteOtherActive || (centerActive && frontActive);
+    }
+
+    // Optional speaker-preserving behaviour for isolated front/center signals.
     return discreteOtherActive || centerActive || (frontLeftActive != frontRightActive);
   }
 
@@ -187,6 +194,7 @@ private:
   unsigned bitsPerSample_ = 0;
   uint32_t channelMask_ = 0;
   bool isFloat_ = false;
+  bool encodeIsolatedSpeakers_ = true;
   bool unknownMultichannelLayout_ = false;
   uint64_t multichannelHoldFrames_ = 240000;
   uint64_t multichannelFramesRemaining_ = 0;

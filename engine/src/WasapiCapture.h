@@ -39,7 +39,8 @@ public:
   //                      loopback streams don't support event-driven mode). This is how the
   //                      engine reads the virtual 5.1 sink's mix.
   //   bufferHns: WASAPI buffer duration in 100ns units (e.g. 100000 = 10ms, 200000 = 20ms)
-  bool Init(IMMDevice* dev, bool loopback = false, REFERENCE_TIME bufferHns = 100000);
+  bool Init(IMMDevice* dev, bool loopback = false, REFERENCE_TIME bufferHns = 100000,
+            bool encodeIsolatedSpeakers = true);
   // Destination ring for captured samples (set before Start, once it can be sized).
   void SetRing(RingBuffer* ring) { ring_ = ring; }
   bool Start();

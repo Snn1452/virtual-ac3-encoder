@@ -103,6 +103,36 @@ TEST_CASE("two active channels including LFE select multichannel encoding")
   CHECK(detector.IsMultichannelActive());
 }
 
+TEST_CASE("Auto isolated-speaker encoding can be disabled without downmixing rear channels")
+{
+  ChannelContentDetector detector;
+  detector.Configure(6, 48000, kFivePointOneBackMask, 32, true,
+                     ChannelContentDetector::kDefaultMultichannelHoldMs, false);
+  std::array<float, 512 * 6> samples{};
+
+  for (size_t frame = 0; frame < 512; ++frame)
+    samples[frame * 6] = 0.1f; // Front Left only.
+  detector.Observe(reinterpret_cast<const uint8_t*>(samples.data()), 512);
+  CHECK(detector.IsAudioActive());
+  CHECK_FALSE(detector.IsMultichannelActive());
+
+  detector.Reset();
+  samples.fill(0.0f);
+  for (size_t frame = 0; frame < 512; ++frame)
+    samples[frame * 6 + 2] = 0.1f; // Center only.
+  detector.Observe(reinterpret_cast<const uint8_t*>(samples.data()), 512);
+  CHECK(detector.IsAudioActive());
+  CHECK_FALSE(detector.IsMultichannelActive());
+
+  detector.Reset();
+  samples.fill(0.0f);
+  for (size_t frame = 0; frame < 512; ++frame)
+    samples[frame * 6 + 4] = 0.1f; // Rear Left only.
+  detector.Observe(reinterpret_cast<const uint8_t*>(samples.data()), 512);
+  CHECK(detector.IsAudioActive());
+  CHECK(detector.IsMultichannelActive());
+}
+
 TEST_CASE("a sequential Windows 5.1 speaker test keeps every isolated channel encoded")
 {
   ChannelContentDetector detector;

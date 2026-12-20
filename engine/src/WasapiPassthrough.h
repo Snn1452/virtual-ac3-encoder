@@ -33,6 +33,7 @@ public:
     int64_t  dtsBitRate = 1536000;
     uint32_t safeFrames = 1536;    // target excess frames kept buffered (latency vs. safety)
     uint32_t silenceTimeoutMs = AudioActivityDetector::kDefaultSilenceTimeoutMs;
+    uint32_t receiverPrerollMs = 256;
     HANDLE audioDataEvent = nullptr; // non-owning notification while captured PCM is audible
     SpdifEncoder::Upmix upmix = SpdifEncoder::Upmix::Off;
     bool     upmixSurround = false; // legacy compatibility flag (mapped to upmix if true)

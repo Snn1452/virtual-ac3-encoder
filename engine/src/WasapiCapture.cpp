@@ -16,7 +16,8 @@ WasapiCapture::~WasapiCapture()
   if (stopEvent_) CloseHandle(stopEvent_);
 }
 
-bool WasapiCapture::Init(IMMDevice* dev, bool loopback, REFERENCE_TIME bufferHns)
+bool WasapiCapture::Init(IMMDevice* dev, bool loopback, REFERENCE_TIME bufferHns,
+                         bool encodeIsolatedSpeakers)
 {
   loopback_ = loopback;
   bufferHns_ = (bufferHns > 0) ? bufferHns : 100000;
@@ -40,7 +41,9 @@ bool WasapiCapture::Init(IMMDevice* dev, bool loopback, REFERENCE_TIME bufferHns
     fmt_.validBits = ext->Samples.wValidBitsPerSample ? ext->Samples.wValidBitsPerSample : mix->wBitsPerSample;
     fmt_.isFloat = (ext->SubFormat == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT);
   }
-  contentDetector_.Configure(fmt_.channels, fmt_.sampleRate, fmt_.channelMask, fmt_.bits, fmt_.isFloat);
+  contentDetector_.Configure(fmt_.channels, fmt_.sampleRate, fmt_.channelMask, fmt_.bits, fmt_.isFloat,
+                             ChannelContentDetector::kDefaultMultichannelHoldMs,
+                             encodeIsolatedSpeakers);
   audioActive_.store(false, std::memory_order_relaxed);
   multichannelActive_.store(false, std::memory_order_relaxed);
 

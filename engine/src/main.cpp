@@ -95,6 +95,8 @@ static void LoadConfigFile(const std::string& path, Config& c)
     else if (k == "out_spdif") c.outAutoSpdif = truthy(v);
     else if (k == "upmix")     c.upmix = v;
     else if (k == "output_mode") c.outputMode = v;
+    else if (k == "auto_encode_isolated_speakers") c.autoEncodeIsolatedSpeakers = truthy(v);
+    else if (k == "extended_receiver_warmup") c.extendedReceiverWarmup = truthy(v);
     else if (k == "dts_rate")
     {
       if (v == "half" || v == "768000" || v == "768k" || v == "768")
@@ -407,6 +409,7 @@ int main(int argc, char** argv)
       pp.bitRate = c.bitRate;
       pp.dtsBitRate = c.dtsBitRate;
       pp.safeFrames = effectiveSafe;
+      pp.receiverPrerollMs = c.extendedReceiverWarmup ? 256u : 64u;
       pp.audioDataEvent = capture->AudioDataEvent();
       if (c.upmix == "always")
         pp.upmix = SpdifEncoder::Upmix::Always;
@@ -491,7 +494,7 @@ int main(int argc, char** argv)
       const REFERENCE_TIME capBufferHns =
           (c.latencyMode == "relaxed" || c.latencyMode == "safe") ? 200000 : 100000;
       capture = std::make_unique<WasapiCapture>();
-      if (!capture->Init(inDev.Get(), c.loopback, capBufferHns))
+      if (!capture->Init(inDev.Get(), c.loopback, capBufferHns, c.autoEncodeIsolatedSpeakers))
         return false;
 
       const CaptureFormat& cf = capture->Format();

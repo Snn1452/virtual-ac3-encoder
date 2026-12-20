@@ -94,6 +94,8 @@ private:
   uint32_t cycle_ = 0;
   uint32_t minAvail_ = 0xFFFFFFFFu;
   bool     primed_ = false;
+  bool     fadeInNextPacket_ = false;
+  uint64_t inputUnderrunCount_ = 0;
   uint32_t startupPrerollBurstsRemaining_ = 0;
 
   std::vector<uint8_t> staging_;     // one packet of capture frames

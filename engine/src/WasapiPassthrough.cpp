@@ -1,5 +1,6 @@
 // WasapiPassthrough.cpp — see WasapiPassthrough.h.
 #include "WasapiPassthrough.h"
+#include "PcmBoundarySmoother.h"
 
 #include <mmreg.h>
 #include <ks.h>
@@ -392,16 +393,41 @@ bool WasapiPassthrough::EncodeIntoBuffer(BYTE* out, bool& shouldStop)
         in = silence_.data();
         --startupPrerollBurstsRemaining_;
       }
-      else if (primed_ && ring_->BytesAvailable() >= pktBytes)
+      else if (primed_)
       {
-        ring_->Read(staging_.data(), pktBytes);
+        // Advance the output timeline on every codec packet. If capture is short,
+        // consume the available frames and pad only the missing tail; retaining a
+        // partial packet here would replay stale audio after an inserted silence burst.
+        std::fill(staging_.begin(), staging_.end(), 0);
+        const size_t availableBytes = std::min(pktBytes, ring_->BytesAvailable());
+        const size_t readableBytes = availableBytes - (availableBytes % capBytesPerFrame_);
+        const size_t got = readableBytes ? ring_->Read(staging_.data(), readableBytes) : 0;
+        const size_t readFrames = got / capBytesPerFrame_;
         in = staging_.data();
-        hadInput = true;
+        hadInput = got > 0;
+
+        if (readFrames > 0 && fadeInNextPacket_)
+        {
+          PcmBoundarySmoother::FadeInHead(staging_.data(), readFrames, capFmt_.channels,
+                                          capFmt_.bits, capFmt_.isFloat);
+          fadeInNextPacket_ = false;
+        }
+
+        if (readFrames < static_cast<size_t>(framesPerPacket_))
+        {
+          ++inputUnderrunCount_;
+          if (inputUnderrunCount_ == 1 || (inputUnderrunCount_ % 100) == 0)
+            std::fprintf(stderr,
+                         "[WasapiPassthrough] capture underrun: %zu of %d PCM frames available; padding the missing frames with silence.\\n",
+                         readFrames, framesPerPacket_);
+          if (readFrames > 0)
+            PcmBoundarySmoother::FadeOutTail(staging_.data(), readFrames, capFmt_.channels,
+                                             capFmt_.bits, capFmt_.isFloat);
+          fadeInNextPacket_ = true;
+        }
       }
       else
       {
-        if (ring_->BytesAvailable() == 0)
-          primed_ = false;
         in = silence_.data();
       }
 
@@ -591,6 +617,8 @@ void WasapiPassthrough::StopOutput()
   startupPrerollBurstsRemaining_ = 0;
   burstOffset_ = burstBytes_;
   primed_ = false;
+  fadeInNextPacket_ = false;
+  inputUnderrunCount_ = 0;
   cycle_ = 0;
   minAvail_ = 0xFFFFFFFFu;
   activity_.Reset();
@@ -613,6 +641,8 @@ bool WasapiPassthrough::Start()
   minAvail_ = 0xFFFFFFFFu;
   primed_ = false;
   startupPrerollBurstsRemaining_ = 0;
+  fadeInNextPacket_ = false;
+  inputUnderrunCount_ = 0;
   activity_.Reset();
   SetMeterActive(false);
 
@@ -749,6 +779,7 @@ void WasapiPassthrough::ThreadProc()
           const uint32_t maxTrim = framesPerPacket_ / 2;
           const uint32_t trim = std::min(excess, maxTrim);
           ring_->Discard(static_cast<size_t>(trim) * capBytesPerFrame_);
+          fadeInNextPacket_ = true;
         }
         minAvail_ = 0xFFFFFFFFu;
       }

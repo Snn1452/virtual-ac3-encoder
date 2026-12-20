@@ -1,4 +1,5 @@
 name: Startup Fix Preview
+run-name: Audio startup fix preview #${{ github.run_number }}
 
 on:
   push:

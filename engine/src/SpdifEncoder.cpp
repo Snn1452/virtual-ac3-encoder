@@ -410,7 +410,7 @@ bool SpdifEncoder::FeedFilter(const uint8_t* in)
     if (w < 0) { LogAv("av_audio_fifo_write", w); return false; }
     if (w != frameSamples)
     {
-      std::fprintf(stderr, "[SpdifEncoder] surround filter FIFO accepted %d of %d samples.\\n",
+      std::fprintf(stderr, "[SpdifEncoder] surround filter FIFO accepted %d of %d samples.\n",
                    w, frameSamples);
       return false;
     }
@@ -477,7 +477,7 @@ int SpdifEncoder::EncodePacket(const uint8_t* in, uint8_t* outBuf, int outSize)
       if (got < 0) { LogAv("swr_convert", got); return -1; }
       if (got != framesPerPacket_)
       {
-        std::fprintf(stderr, "[SpdifEncoder] resampler produced %d of %d required PCM frames.\\n",
+        std::fprintf(stderr, "[SpdifEncoder] resampler produced %d of %d required PCM frames.\n",
                      got, framesPerPacket_);
         return -1;
       }
@@ -492,7 +492,7 @@ int SpdifEncoder::EncodePacket(const uint8_t* in, uint8_t* outBuf, int outSize)
     if (got < 0) { LogAv("swr_convert", got); return -1; }
     if (got != framesPerPacket_)
     {
-      std::fprintf(stderr, "[SpdifEncoder] resampler produced %d of %d required PCM frames.\\n",
+      std::fprintf(stderr, "[SpdifEncoder] resampler produced %d of %d required PCM frames.\n",
                    got, framesPerPacket_);
       return -1;
     }
@@ -715,7 +715,7 @@ int SpdifEncoder::OnWritePacket(const uint8_t* buf, int buf_size)
       buf_size > writeCap_ - writeLen_)
   {
     std::fprintf(stderr,
-                 "[SpdifEncoder] IEC 61937 muxer write exceeded the burst buffer (%d bytes used, %d bytes requested, %d-byte capacity).\\n",
+                 "[SpdifEncoder] IEC 61937 muxer write exceeded the burst buffer (%d bytes used, %d bytes requested, %d-byte capacity).\n",
                  writeLen_, buf_size, writeCap_);
     return AVERROR(EIO);
   }

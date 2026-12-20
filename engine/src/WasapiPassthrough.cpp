@@ -507,6 +507,7 @@ bool WasapiPassthrough::StartOutput()
   cycle_ = 0;
   minAvail_ = 0xFFFFFFFFu;
   primed_ = false;
+  fadeInNextPacket_ = true;
   burstOffset_ = burstBytes_;
   activity_.Reset();
 

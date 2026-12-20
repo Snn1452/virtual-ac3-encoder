@@ -136,9 +136,9 @@ bool WasapiPcmOutput::Init(IMMDevice* dev, RingBuffer* ring, const CaptureFormat
                                       0, nullptr);
   if (swrResult >= 0 && swr_)
   {
-    // Auto PCM routing only reaches this output for front-only stereo or center-only mono.
-    // Preserve FL/FR unchanged; fold a center-only mono source equally into L/R. Do not
-    // allow the default 5.1 downmix matrix to silently mix LFE or surround into stereo.
+    // Auto PCM routing only reaches this output for paired Front Left/Right stereo.
+    // Preserve FL/FR unchanged and do not allow the default 5.1 downmix matrix to silently
+    // mix Center, LFE or surround into stereo.
     std::vector<double> matrix(static_cast<size_t>(2) * capFmt_.channels, 0.0);
     const int frontLeft = av_channel_layout_index_from_channel(&inLayout, AV_CHAN_FRONT_LEFT);
     const int frontRight = av_channel_layout_index_from_channel(&inLayout, AV_CHAN_FRONT_RIGHT);

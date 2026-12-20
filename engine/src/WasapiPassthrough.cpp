@@ -496,7 +496,7 @@ bool WasapiPassthrough::StartOutput()
   activity_.Observe(staging_.data(), static_cast<size_t>(framesPerPacket_),
                     capFmt_.channels, capFmt_.bits, capFmt_.isFloat);
 
-  constexpr uint32_t kReceiverLockPrerollMs = 64;
+  constexpr uint32_t kReceiverLockPrerollMs = 256;
   const uint64_t prerollFrames =
       (static_cast<uint64_t>(capFmt_.sampleRate) * kReceiverLockPrerollMs + 999u) / 1000u;
   startupPrerollBurstsRemaining_ = static_cast<uint32_t>(
@@ -552,7 +552,7 @@ bool WasapiPassthrough::StartOutput()
       ++ms->frameCounter;
   }
 
-  std::printf("[WasapiPassthrough] audible input detected; %s stream started (64 ms receiver pre-roll).\n",
+  std::printf("[WasapiPassthrough] audible input detected; %s stream started (256 ms receiver pre-roll).\n",
               params_.codec == SpdifEncoder::Codec::DTS ? "DTS" : "AC-3");
   return true;
 }

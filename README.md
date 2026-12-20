@@ -13,7 +13,7 @@ A real-time Windows 10/11 software implementation of **Dolby Digital Live (DDL)*
 
 | Feature | Details |
 | :--- | :--- |
-| **Multi-Format Digital Output** | Automatic uncompressed PCM Stereo 2.0 for front-only stereo content, with DTS Core 5.1 or Dolby Digital AC-3 5.1 for active multichannel content; both codecs remain manually selectable. |
+| **Multi-Format Digital Output** | Automatic uncompressed PCM Stereo 2.0 for paired Front Left/Right stereo, with DTS Core 5.1 or Dolby Digital AC-3 5.1 for isolated speaker-channel and multichannel content; both codecs remain manually selectable. |
 | **Automatic Bitstream Idle** | Starts DTS/AC-3 only when audible PCM arrives; stops the IEC 61937 stream after `750 ms` of digital silence and restarts automatically with a short receiver-lock pre-roll. |
 | **Smart Multi-Layout Upmixing (`5.1` / `3.1` / `3.0` / `2.1`)** | **Dynamic Surround 5.1** (auto-detects stereo inside 5.1 streams and upmixes to all 6 speakers while passing true discrete 5.1 untouched), **Front Stage 3.1** (`FL+FR+C+LFE`), **Front Stage 3.0** (`FL+FR+C`, ideal for 3.0 HDMI ARC soundbars), **Stereo + Sub 2.1** (`FL+FR+LFE`), **Always 5.1 / 3.1**, or **Off**. |
 | **Dolby Control Center (DX11 GUI)** | Hardware-accelerated **Dear ImGui + DirectX 11** dark studio UI with **60 FPS 6-channel VU meters** (peak hold + dB readouts), per-speaker level trims (`-60 dB` to `0 dB` + mute), live hot-reload (zero audio interruption when changing modes/trims), and system tray integration. |
@@ -147,17 +147,17 @@ The capture path reads both the container width and the valid-bit width reported
 
 In **Auto (PCM/DTS)** mode, the endpoint's reported channel count is not treated as the source channel count. Shared-mode virtual endpoints commonly expose a fixed 5.1 mix format even when an application is playing stereo. The engine therefore examines actual PCM samples mapped through the speaker channel mask:
 
-- Front Left/Right-only content: send ordinary uncompressed stereo PCM without surround encoding.
-- Center-only mono content: fold Center equally into stereo PCM at -3 dB per side.
-- Any active LFE or surround channel, or Center combined with another active channel: send the selected multichannel bitstream (DTS by default). This avoids the old mistake of treating two active channels such as Front Left + LFE as stereo.
+- Paired Front Left + Front Right content, with all other speakers silent: send ordinary uncompressed stereo PCM without surround encoding.
+- An isolated Front Left, Front Right or Center signal: send the selected multichannel bitstream so a single-speaker test remains on its actual speaker.
+- Any active LFE or surround channel, or any combination containing Center: send the selected multichannel bitstream (DTS by default).
 - Channel activity is measured as per-channel RMS over each capture packet (−78 dBFS threshold), not by a single non-zero sample. A five-second multichannel hold avoids route flapping during short gaps.
 - Unknown or inconsistent multichannel speaker masks: fail safe to encoded multichannel output rather than silently downmixing unknown channels. For automatic routing, use an input endpoint with a valid speaker mask (for example, standard VB-CABLE **CABLE Input** configured as 5.1); a DirectOut/zero-mask endpoint such as some 16-channel Line Out pins is intentionally treated as unknown.
 
-The PCM stereo matrix preserves Front Left/Right at unity and only folds Center when it is the sole active non-front channel; LFE and surround are never silently discarded by the PCM path. The PCM output uses an event-driven shared-mode render queue with startup priming and whole-block underrun handling; it is uncompressed, although Windows/device format conversion means this path is not guaranteed to be bit-perfect. The manual **DTS**, **AC-3**, and **PCM** modes remain available. If the endpoint cannot open PCM output, Auto mode falls back to the selected DTS/AC-3 route instead of remaining silent.
+The PCM stereo path preserves the paired Front Left/Right channels at unity; isolated speakers, Center, LFE and surrounds stay on the encoded path and are not silently folded into stereo. The PCM output uses an event-driven shared-mode render queue with startup priming and whole-block underrun handling; it is uncompressed, although Windows/device format conversion means this path is not guaranteed to be bit-perfect. The manual **DTS**, **AC-3**, and **PCM** modes remain available. If the endpoint cannot open PCM output, Auto mode falls back to the selected DTS/AC-3 route instead of remaining silent.
 
 ### Automatic S/PDIF Idle
 
-The engine remains armed while its PCM input is silent, but it does not start the exclusive IEC 61937 render stream until audio rises above the digital-silence floor (approximately **-90 dBFS**). While transmitting, short pauses are bridged; after **750 ms** of continuous digital silence the WASAPI stream is stopped, so the receiver no longer sees a continuous DTS/AC-3 carrier. When audio returns, the input ring is re-primed and approximately **64 ms** of encoded silence is sent first to let the receiver reacquire the bitstream before program audio resumes.
+The engine remains armed while its PCM input is silent, but it does not start the exclusive IEC 61937 render stream until audio rises above the digital-silence floor (approximately **-90 dBFS**). While transmitting, short pauses are bridged; after **750 ms** of continuous digital silence the WASAPI stream is stopped, so the receiver no longer sees a continuous DTS/AC-3 carrier. When audio returns, the input ring is re-primed and approximately **256 ms** of valid encoded silence is sent first to give the receiver time to wake and reacquire the bitstream before program audio resumes.
 
 This idle gate is independent of **Stereo Upmix**: **Off** disables generated surround channels, not the selected DTS/AC-3 encoder.
 

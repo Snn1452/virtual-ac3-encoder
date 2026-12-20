@@ -63,7 +63,8 @@ struct Config
   // Optional stereo->5.1 upmix mode. "off" preserves the source channels and is the default;
   // "surround" applies the FFmpeg `surround` filter to stereo content. Multichannel input is
   // always mapped to the encoder channel layout without synthetic surround when Off is selected.
-  // "auto" keeps front-only stereo uncompressed and switches to DTS Core for active multichannel content.
+  // "auto" keeps a paired FL/FR stereo signal uncompressed; isolated speaker channels and
+  // multichannel content use the selected bitstream to preserve speaker positions.
   // Manual modes remain available: "dts", "ac3", and "pcm".
   std::string outputMode = "auto";
   int64_t dtsBitRate = 1536000; // DTS Core: 1536000 (full-rate 1.5 Mbps) or 768000 (half-rate)

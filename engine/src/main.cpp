@@ -495,7 +495,7 @@ int main(int argc, char** argv)
         return false;
 
       const CaptureFormat& cf = capture->Format();
-      const size_t ringBytes = static_cast<size_t>(8) * 1536 * cf.bytesPerFrame();
+      const size_t ringBytes = static_cast<size_t>(16) * 1536 * cf.bytesPerFrame();
       ring = std::make_unique<RingBuffer>(ringBytes);
       capture->SetRing(ring.get());
 

@@ -362,6 +362,7 @@ void WasapiPcmOutput::ThreadProc()
     // short underrun would leave old capture samples queued and replay them late.
     if (!primed_ && availableFrames < startupReserveFrames + writableFrames)
     {
+      fadeInNextBuffer = true;
       std::memset(output, 0, static_cast<size_t>(writableFrames) * outBytesPerFrame_);
       hr = render_->ReleaseBuffer(writableFrames, AUDCLNT_BUFFERFLAGS_SILENT);
       if (FAILED(hr)) {
@@ -378,7 +379,7 @@ void WasapiPcmOutput::ThreadProc()
     std::memset(inputStaging_.data(), 0, wantedBytes);
     const size_t got = inputBytes ? ring_->Read(inputStaging_.data(), inputBytes) : 0;
     const size_t readFrames = got / capBytesPerFrame_;
-    const bool underrun = readFrames < writableFrames;
+    bool underrun = readFrames < writableFrames;
     if (underrun)
     {
       ++underrunCount_;
@@ -398,14 +399,17 @@ void WasapiPcmOutput::ThreadProc()
       std::memset(output, 0, static_cast<size_t>(writableFrames) * outBytesPerFrame_);
 
     if (produced < 0) {
+      underrun = true;
       produced = 0;
       std::memset(output, 0, static_cast<size_t>(writableFrames) * outBytesPerFrame_);
       std::fprintf(stderr, "[WasapiPcmOutput] swr_convert failed; outputting silence\n");
       fadeInNextBuffer = true;
     } else {
-      if (static_cast<UINT32>(produced) < writableFrames)
+      if (static_cast<UINT32>(produced) < writableFrames) {
+        underrun = true;
         std::memset(output + static_cast<size_t>(produced) * outBytesPerFrame_, 0,
                     static_cast<size_t>(writableFrames - static_cast<UINT32>(produced)) * outBytesPerFrame_);
+      }
 
       if (readFrames > 0 && fadeInNextBuffer)
       {

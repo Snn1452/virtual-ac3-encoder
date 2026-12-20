@@ -1,5 +1,5 @@
-name: Startup Fix Preview
-run-name: Audio startup fix preview #${{ github.run_number }}
+name: Audio Continuity Preview
+run-name: Audio continuity preview #${{ github.run_number }}
 
 on:
   push:
@@ -15,11 +15,11 @@ concurrency:
 
 jobs:
   preview:
-    name: Build, test and publish startup-fix preview (Windows)
+    name: Build, test and publish audio-continuity preview (Windows)
     runs-on: windows-2022
     env:
       APP_VERSION: 0.2.10
-      PREVIEW_TAG: v0.2.10-audio-startup.${{ github.run_number }}
+      PREVIEW_TAG: v0.2.10-audio-continuity.${{ github.run_number }}
     steps:
       - uses: actions/checkout@v4
 
@@ -112,10 +112,15 @@ jobs:
           if (-not (Test-Path $exe)) { throw "Installer package not found: $exe" }
 
           $notes = @"
-          **Pre-release build for the audio-startup fix.**
+          **Pre-release build for audio continuity and underrun handling.**
 
           This build is produced from branch `fix/audio-startup-burst-validity` at commit `$env:GITHUB_SHA`.
-          It preserves the 750 ms idle-stop and exposes two independent A/B options: isolated-speaker routing in Auto, and receiver warm-up (256 ms enabled / 64 ms disabled). It is intended for testing and is not a stable release.
+
+          It fixes two sample-timeline discontinuities found in the PCM and IEC 61937 render paths: partial capture data is now consumed and the missing tail is padded with digital silence rather than leaving old samples queued for late playback. Short fades are applied at underrun/recovery and encoded startup boundaries.
+
+          WASAPI capture discontinuities, timestamp errors and ring-buffer frame drops are now reported. The encoder rejects incomplete sample frames and IEC 61937 muxer writes that exceed the burst buffer instead of silently emitting truncated output.
+
+          Existing DTS/AC-3 idle-stop, Auto routing and receiver warm-up settings remain available. This is a test preview, not a claim that hardware-specific noise is resolved; verify it on the target optical receiver.
 
           ## Downloads
           - **$([System.IO.Path]::GetFileName($exe))** — installer.
@@ -125,7 +130,7 @@ jobs:
           FFmpeg 9.1 Shared runtime must be installed separately and its `bin` directory must be on PATH. See NOTICE.md for licensing details.
           "@
 
-          gh release create $tag --target $env:GITHUB_SHA --prerelease --title "$tag — audio startup fix preview" --notes $notes $zip $exe
+          gh release create $tag --target $env:GITHUB_SHA --prerelease --title "$tag — audio continuity preview" --notes $notes $zip $exe
           if ($LASTEXITCODE -ne 0) { throw "GitHub pre-release creation failed ($LASTEXITCODE)." }
 
           $releaseJson = gh release view $tag --json url,isPrerelease,assets

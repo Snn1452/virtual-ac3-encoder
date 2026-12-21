@@ -316,22 +316,24 @@ bool SpdifEncoder::BuildFilterGraph()
   const bool isFront31 = (upmixMode_ == Upmix::FrontStage || upmixMode_ == Upmix::AlwaysFront);
   const bool isFront30 = (upmixMode_ == Upmix::Front30);
   const bool isSub21 = (upmixMode_ == Upmix::StereoSub21);
+  // Keep the surround filter at unity gain; channel expansion must not silently
+  // raise the source level. In particular, do not boost the generated LFE channel.
   if (isFront30)
   {
     std::snprintf(surArgs, sizeof surArgs,
-                  "chl_in=%s:chl_out=%s:fc_out=1.0:lfe_out=0.0:bl_out=0:br_out=0:sl_out=0:sr_out=0:bc_out=0",
+                  "chl_in=%s:chl_out=%s:level_in=1.0:level_out=1.0:fc_out=1.0:lfe_out=0.0:bl_out=0:br_out=0:sl_out=0:sr_out=0:bc_out=0",
                   inDesc, outDesc);
   }
   else if (isFront31 || isSub21)
   {
     std::snprintf(surArgs, sizeof surArgs,
-                  "chl_in=%s:chl_out=%s:fc_out=1.0:lfe_out=1.2:lfe_low=140:bl_out=0:br_out=0:sl_out=0:sr_out=0:bc_out=0",
+                  "chl_in=%s:chl_out=%s:level_in=1.0:level_out=1.0:fc_out=1.0:lfe_out=1.0:lfe_low=140:bl_out=0:br_out=0:sl_out=0:sr_out=0:bc_out=0",
                   inDesc, outDesc);
   }
   else
   {
     std::snprintf(surArgs, sizeof surArgs,
-                  "chl_in=%s:chl_out=%s:fc_out=1.0:lfe_out=1.2:lfe_low=140",
+                  "chl_in=%s:chl_out=%s:level_in=1.0:level_out=1.0:fc_out=1.0:lfe_out=1.0:lfe_low=140",
                   inDesc, outDesc);
   }
   char fmtArgs[256];

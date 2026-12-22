@@ -91,7 +91,10 @@ struct DecodedFrontLevels
 {
   double leftSumSquares = 0.0;
   double rightSumSquares = 0.0;
+  double centerSumSquares = 0.0;
   uint64_t sampleCount = 0;
+  uint64_t centerSampleCount = 0;
+  bool hasCenterChannel = false;
 
   double LeftRms() const
   {
@@ -101,6 +104,12 @@ struct DecodedFrontLevels
   double RightRms() const
   {
     return sampleCount ? std::sqrt(rightSumSquares / static_cast<double>(sampleCount)) : 0.0;
+  }
+
+  double CenterRms() const
+  {
+    return centerSampleCount
+        ? std::sqrt(centerSumSquares / static_cast<double>(centerSampleCount)) : 0.0;
   }
 };
 
@@ -197,12 +206,15 @@ bool AccumulateDecodedFrames(AVCodecContext* decoder, AVFrame* frame, DecodedFro
 
     const int leftChannel = av_channel_layout_index_from_channel(&frame->ch_layout, AV_CHAN_FRONT_LEFT);
     const int rightChannel = av_channel_layout_index_from_channel(&frame->ch_layout, AV_CHAN_FRONT_RIGHT);
+    const int centerChannel = av_channel_layout_index_from_channel(&frame->ch_layout, AV_CHAN_FRONT_CENTER);
     if (leftChannel < 0 || rightChannel < 0)
     {
       av_frame_unref(frame);
       return false;
     }
 
+    if (centerChannel >= 0)
+      levels.hasCenterChannel = true;
     for (int i = 0; i < frame->nb_samples; ++i)
     {
       const double left = ReadDecodedSample(frame, leftChannel, i);
@@ -210,6 +222,12 @@ bool AccumulateDecodedFrames(AVCodecContext* decoder, AVFrame* frame, DecodedFro
       levels.leftSumSquares += left * left;
       levels.rightSumSquares += right * right;
       ++levels.sampleCount;
+      if (centerChannel >= 0)
+      {
+        const double center = ReadDecodedSample(frame, centerChannel, i);
+        levels.centerSumSquares += center * center;
+        ++levels.centerSampleCount;
+      }
     }
     av_frame_unref(frame);
   }
@@ -617,13 +635,17 @@ TEST_CASE("roundtrip: stereo source keeps the same decoded front level in 2.0 an
          << ", 2.0 FL RMS=" << stereoLevels.LeftRms()
          << ", 5.1 FL RMS=" << surroundLevels.LeftRms()
          << ", 2.0 FR RMS=" << stereoLevels.RightRms()
-         << ", 5.1 FR RMS=" << surroundLevels.RightRms());
+         << ", 5.1 FR RMS=" << surroundLevels.RightRms()
+         << ", 5.1 FC RMS=" << surroundLevels.CenterRms()
+         << ", 5.1 has FC channel=" << surroundLevels.hasCenterChannel);
     REQUIRE(stereoDecoded);
     REQUIRE(surroundDecoded);
     CHECK(stereoLevels.sampleCount > 0);
     CHECK(surroundLevels.sampleCount > 0);
     CHECK(std::abs(DifferenceDb(surroundLevels.LeftRms(), stereoLevels.LeftRms())) < 1.0);
     CHECK(std::abs(DifferenceDb(surroundLevels.RightRms(), stereoLevels.RightRms())) < 1.0);
+    REQUIRE(surroundLevels.hasCenterChannel);
+    CHECK(surroundLevels.CenterRms() < 0.00001);
   }
 }
 

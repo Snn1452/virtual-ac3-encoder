@@ -119,6 +119,7 @@ bool SpdifEncoder::Init(const Params& p)
     return false;
   }
 
+  frontOnlyTest_ = p.frontOnlyTest && p.encodedChannels == 6;
   av_channel_layout_copy(&inLayout_, &p.inLayout);
   inSampleFmt_ = p.inSampleFmt;
   sampleRate_ = p.sampleRate;
@@ -285,6 +286,7 @@ void SpdifEncoder::Close()
   if (filtFrame_) av_frame_free(&filtFrame_);
   useFilter_ = false;
   useDts_ = false;
+  frontOnlyTest_ = false;
   dynamicUpmix_ = false;
   alwaysUpmix_ = false;
   upmixMode_ = Upmix::Off;
@@ -533,6 +535,18 @@ int SpdifEncoder::EncodePacket(const uint8_t* in, uint8_t* outBuf, int outSize)
         if (p)
           std::fill_n(p, frame_->nb_samples, 0.0f);
       }
+    }
+  }
+
+  // Diagnostic path: retain a genuine 5.1 bitstream, but remove all non-front PCM
+  // before encoding. This isolates receiver handling of 5.1 framing from extra channels.
+  if (frontOnlyTest_ && codecCtx_->ch_layout.nb_channels == 6)
+  {
+    for (int ch = 2; ch < 6; ++ch)
+    {
+      float* samples = reinterpret_cast<float*>(frame_->extended_data[ch]);
+      if (samples)
+        std::fill_n(samples, frame_->nb_samples, 0.0f);
     }
   }
 

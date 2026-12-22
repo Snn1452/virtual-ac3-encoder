@@ -67,6 +67,7 @@ struct Config
   // Manual modes remain available: "dts", "ac3", and "pcm".
   std::string outputMode = "auto";
   int encodedChannels = 6; // 6 = 5.1 (default), 2 = stereo test output.
+  bool frontOnlyTest = false; // Diagnostic 5.1 stream with only FL/FR active.
   int64_t dtsBitRate = 1536000; // DTS Core: 1536000 (full-rate 1.5 Mbps) or 768000 (half-rate)
   std::string upmix = "off";
 };

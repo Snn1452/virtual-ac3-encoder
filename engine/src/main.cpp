@@ -63,7 +63,7 @@ static std::string Trim(const std::string& s)
 }
 
 // Load a `key=value` config file (# or ; comments). CLI args override these.
-// Keys: in, in_id, out, out_id, bitrate, safe, loopback, out_spdif, encoded_channels.
+// Keys: in, in_id, out, out_id, bitrate, safe, loopback, out_spdif, encoded_channels, front_only_test.
 static void LoadConfigFile(const std::string& path, Config& c)
 {
   std::ifstream f(path);
@@ -100,6 +100,7 @@ static void LoadConfigFile(const std::string& path, Config& c)
       if (v == "2" || v == "stereo") c.encodedChannels = 2;
       else if (v == "6" || v == "5.1") c.encodedChannels = 6;
     }
+    else if (k == "front_only_test") c.frontOnlyTest = truthy(v);
     else if (k == "dts_rate")
     {
       if (v == "half" || v == "768000" || v == "768k" || v == "768")
@@ -199,6 +200,7 @@ static void ParseArgs(int argc, char** argv, Config& c)
       else if (v == "6" || v == "5.1") c.encodedChannels = 6;
       else std::fprintf(stderr, "ignoring invalid encoded channel count: %s\n", v.c_str());
     }
+    else if (a == "--front-only-5.1-test") { c.encodedChannels = 6; c.frontOnlyTest = true; }
     else if (a == "--dts-rate" && i + 1 < argc)
     {
       std::string v = argv[++i];
@@ -421,6 +423,8 @@ int main(int argc, char** argv)
       // Automatic routes retain their current 5.1 bitstream layout.
       pp.encodedChannels = (c.outputMode == "dts" || c.outputMode == "ac3")
           ? c.encodedChannels : 6;
+      pp.frontOnlyTest = c.frontOnlyTest && pp.encodedChannels == 6 &&
+          (c.outputMode == "dts" || c.outputMode == "ac3");
       pp.safeFrames = effectiveSafe;
       pp.audioDataEvent = capture->AudioDataEvent();
       if (c.upmix == "always")
@@ -437,6 +441,8 @@ int main(int argc, char** argv)
         pp.upmix = SpdifEncoder::Upmix::Surround;
       else
         pp.upmix = SpdifEncoder::Upmix::Off;
+      if (pp.frontOnlyTest)
+        pp.upmix = SpdifEncoder::Upmix::Off;
 
       if (!output->Init(outDev.Get(), ring.get(), cf, pp))
         return false;
@@ -450,9 +456,10 @@ int main(int argc, char** argv)
       ac3Out = std::move(output);
       isPcm = false;
       activeRoute = Route::Encoded;
+      const char* layoutName = pp.encodedChannels == 2 ? "2.0" :
+          (pp.frontOnlyTest ? "5.1 front-only (test)" : "5.1");
       std::printf("[Engine] active route: %s %s bitstream\n",
-                  dtsMode ? "DTS" : "Dolby Digital",
-                  pp.encodedChannels == 2 ? "2.0" : "5.1");
+                  dtsMode ? "DTS" : "Dolby Digital", layoutName);
       return true;
     }
 
@@ -517,8 +524,10 @@ int main(int argc, char** argv)
       capture->SetRing(ring.get());
 
       const uint32_t effectiveSafe = c.GetEffectiveSafeFrames();
+      const bool frontOnlyTest = c.frontOnlyTest && c.encodedChannels == 6 &&
+          (c.outputMode == "dts" || c.outputMode == "ac3");
       const std::string manualEncodedMode = std::string(dtsMode ? "DTS " : "AC3 ") +
-          (c.encodedChannels == 2 ? "2.0 (test)" : "5.1");
+          (c.encodedChannels == 2 ? "2.0 (test)" : (frontOnlyTest ? "5.1 front-only (test)" : "5.1"));
       const char* modeName = autoMode
           ? (dtsMode ? "AUTO (PCM Stereo / DTS 5.1)" : "AUTO (PCM Stereo / AC3 5.1)")
           : (manualPcm ? "PCM Stereo" : manualEncodedMode.c_str());

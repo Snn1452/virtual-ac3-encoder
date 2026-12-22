@@ -132,7 +132,7 @@ Download the latest release from **[Releases](https://github.com/PatalJunior/vir
 - **PCM Stereo 2.0**: Uncompressed stereo pass-through over WASAPI shared mode.
 
 ### Encoded Channel Layout (A/B Test)
-Manual **DTS** and **AC-3** modes default to **5.1**. The Control Center also offers **2.0 Stereo (Test)**, which opens a genuine two-channel FFmpeg encoder and advertises two encoded channels in the IEC 61937/WASAPI format. Multichannel capture is downmixed to stereo by `libswresample`; surround upmix is bypassed. Automatic modes retain their existing 5.1 route, and 5.1 remains the default.
+Manual **DTS** and **AC-3** modes default to **5.1**. The Control Center offers **2.0 Stereo (Test)**, which opens a genuine two-channel encoder, and **5.1 Front Only (Test)**, which retains genuine 5.1 framing while forcing Center, LFE, and both surround channels to digital zero after channel conversion. The front-only test disables upmix and exposes all six output meters so the four zeroed channels can be verified. Automatic modes retain their existing route, and normal 5.1 remains the default.
 
 ### Stereo Upmix & Speaker Layout Modes
 - **Dynamic Surround 5.1**: Optional mode that detects stereo content inside multichannel streams and applies the FFmpeg `surround` filter; true 5.1 sources pass through untouched.
@@ -189,6 +189,9 @@ engine.exe --in "CABLE Output" --out-spdif --bitrate 640000 --upmix surround
 
 # Genuine stereo AC-3 output for an A/B test
 engine.exe --in "CABLE Output" --out-spdif --output-mode ac3 --encoded-channels 2 --upmix off
+
+# Genuine 5.1 AC-3 framing with only FL/FR active (receiver-path diagnostic)
+engine.exe --in "CABLE Output" --out-spdif --output-mode ac3 --front-only-5.1-test
 ```
 
 | Flag | Description |
@@ -204,6 +207,7 @@ engine.exe --in "CABLE Output" --out-spdif --output-mode ac3 --encoded-channels 
 | `--safe <frames>` | Target ring-buffer drift floor in sample frames. |
 | `--upmix <mode>` | `surround` (`5.1`), `front` (`3.1`), `3.0`, `2.1`, `always`, `always_front`, or `off`. |
 | `--encoded-channels <2|6>` | For forced `--output-mode dts` or `ac3`: `2` selects genuine stereo test output; `6` keeps 5.1. |
+| `--front-only-5.1-test` | For forced DTS/AC-3: keep 5.1 framing, disable upmix, and force C/LFE/SL/SR to digital zero. |
 | `--config <path>` | Path to config file (defaults to `virtual-ac3-encoder.conf` next to `engine.exe`). |
 | `--hidden` / `--log <path>` | Run with hidden console window / append output to log file. |
 

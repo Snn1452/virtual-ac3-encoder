@@ -42,13 +42,14 @@ bool HasDtsSync(const uint8_t* b)
 // Helper: init an encoder for `channels` interleaved samples in `fmt`.
 bool InitFor(SpdifEncoder& enc, int channels, AVSampleFormat fmt, int rate = 48000,
              SpdifEncoder::Codec codec = SpdifEncoder::Codec::AC3,
-             int64_t dtsBitRate = 768000, int encodedChannels = 6)
+             int64_t dtsBitRate = 768000, int encodedChannels = 6, bool frontOnlyTest = false)
 {
   SpdifEncoder::Params p;
   p.codec = codec;
   p.sampleRate = rate;
   p.dtsBitRate = dtsBitRate;
   p.encodedChannels = encodedChannels;
+  p.frontOnlyTest = frontOnlyTest;
   p.inSampleFmt = fmt;
   av_channel_layout_default(&p.inLayout, channels);
   bool ok = enc.Init(p);
@@ -63,6 +64,7 @@ TEST_CASE("default audio configuration does not synthesize surround channels")
   const Config config;
   CHECK(config.upmix == "off");
   CHECK(config.encodedChannels == 6);
+  CHECK(config.frontOnlyTest == false);
 }
 
 TEST_CASE("init: 5.1 float")
@@ -233,6 +235,49 @@ TEST_CASE("DTS 5.1 -> 2048-byte IEC 61937 burst (half rate 768k)")
   REQUIRE(n > 0);
   CHECK(n == 2048);
   CHECK(HasIec61937Sync(out.data()));
+}
+
+TEST_CASE("diagnostic: 5.1 front-only mode forces all non-front channels to digital zero")
+{
+  const SpdifEncoder::Codec codecs[] = { SpdifEncoder::Codec::AC3, SpdifEncoder::Codec::DTS };
+  for (const auto codec : codecs)
+  {
+    SpdifEncoder enc;
+    REQUIRE(InitFor(enc, 6, AV_SAMPLE_FMT_FLT, 48000, codec, 1536000, 6, true));
+    CHECK(enc.OutChannels() == 6);
+
+    const int frames = enc.FramesPerPacket();
+    std::vector<float> in(static_cast<size_t>(frames) * 6, 0.0f);
+    for (int i = 0; i < frames; ++i)
+    {
+      const size_t base = static_cast<size_t>(i) * 6;
+      in[base + 0] = 0.25f;
+      in[base + 1] = -0.125f;
+      in[base + 2] = 0.40f;
+      in[base + 3] = 0.35f;
+      in[base + 4] = 0.30f;
+      in[base + 5] = 0.20f;
+    }
+
+    std::vector<uint8_t> out(SpdifEncoder::kMaxBytesPerPacket);
+    const int n = enc.EncodePacket(reinterpret_cast<const uint8_t*>(in.data()), out.data(),
+                                   static_cast<int>(out.size()));
+    REQUIRE(n > 0);
+    CHECK(n == (codec == SpdifEncoder::Codec::AC3 ? 6144 : 2048));
+
+    float peaks[6] = {};
+    float rms[6] = {};
+    enc.GetChannelLevels(peaks, rms);
+    CHECK(peaks[0] == doctest::Approx(0.25f).epsilon(0.01f));
+    CHECK(peaks[1] == doctest::Approx(0.125f).epsilon(0.01f));
+    CHECK(rms[0] == doctest::Approx(0.25f).epsilon(0.01f));
+    CHECK(rms[1] == doctest::Approx(0.125f).epsilon(0.01f));
+    for (int ch = 2; ch < 6; ++ch)
+    {
+      CHECK(peaks[ch] == 0.0f);
+      CHECK(rms[ch] == 0.0f);
+    }
+  }
 }
 
 TEST_CASE("latency: Config::GetEffectiveSafeFrames scales correctly")

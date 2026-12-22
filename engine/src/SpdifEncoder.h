@@ -65,6 +65,7 @@ public:
     int64_t bitRate = 640000;                       // AC3-over-optical maximum
     int64_t dtsBitRate = 1536000;                   // DTS: 1536000 (full-rate) or 768000 (half-rate)
     int encodedChannels = 6;                        // 6 = 5.1 (default), 2 = stereo test.
+    bool frontOnlyTest = false;                     // Keep 5.1 framing but force C/LFE/SL/SR to zero.
     AVSampleFormat inSampleFmt = AV_SAMPLE_FMT_FLT; // interleaved input from WASAPI/WAV
     AVChannelLayout inLayout{};                     // caller-owned; copied in Init().
                                                     // Converted to the selected output layout by swr.
@@ -126,6 +127,7 @@ private:
   // surround-upmix pipeline (used when upmix == Surround and input is <= 2ch)
   bool             useFilter_ = false;
   bool             useDts_ = false;
+  bool             frontOnlyTest_ = false;
   AVFilterGraph*   graph_     = nullptr;
   AVFilterContext* fsrc_      = nullptr; // abuffer
   AVFilterContext* fsink_     = nullptr; // abuffersink

@@ -9,10 +9,21 @@ extern "C" {
 #include <libavutil/samplefmt.h>
 }
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <vector>
+
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/error.h>
+#include <libavutil/mem.h>
+}
 
 namespace {
 
@@ -52,9 +63,312 @@ bool InitFor(SpdifEncoder& enc, int channels, AVSampleFormat fmt, int rate = 480
   p.frontOnlyTest = frontOnlyTest;
   p.inSampleFmt = fmt;
   av_channel_layout_default(&p.inLayout, channels);
-  bool ok = enc.Init(p);
+  const bool ok = enc.Init(p);
   av_channel_layout_uninit(&p.inLayout);
   return ok;
+}
+
+struct MemorySpdifInput
+{
+  const uint8_t* data = nullptr;
+  size_t size = 0;
+  size_t offset = 0;
+};
+
+int ReadMemorySpdif(void* opaque, uint8_t* buffer, int bufferSize)
+{
+  auto* input = static_cast<MemorySpdifInput*>(opaque);
+  if (!input || !buffer || bufferSize <= 0 || input->offset >= input->size)
+    return AVERROR_EOF;
+
+  const size_t bytes = std::min(static_cast<size_t>(bufferSize), input->size - input->offset);
+  std::memcpy(buffer, input->data + input->offset, bytes);
+  input->offset += bytes;
+  return static_cast<int>(bytes);
+}
+
+struct DecodedFrontLevels
+{
+  double leftSumSquares = 0.0;
+  double rightSumSquares = 0.0;
+  uint64_t sampleCount = 0;
+
+  double LeftRms() const
+  {
+    return sampleCount ? std::sqrt(leftSumSquares / static_cast<double>(sampleCount)) : 0.0;
+  }
+
+  double RightRms() const
+  {
+    return sampleCount ? std::sqrt(rightSumSquares / static_cast<double>(sampleCount)) : 0.0;
+  }
+};
+
+struct SpdifDecodeResources
+{
+  AVFormatContext* format = nullptr;
+  AVIOContext* io = nullptr;
+  AVCodecContext* decoder = nullptr;
+  AVPacket* packet = nullptr;
+  AVFrame* frame = nullptr;
+
+  ~SpdifDecodeResources()
+  {
+    if (packet) av_packet_free(&packet);
+    if (frame) av_frame_free(&frame);
+    if (decoder) avcodec_free_context(&decoder);
+    if (format) avformat_close_input(&format);
+    if (io)
+    {
+      av_freep(&io->buffer);
+      avio_context_free(&io);
+    }
+  }
+};
+
+double ReadDecodedSample(const AVFrame* frame, int channel, int sample)
+{
+  const AVSampleFormat sampleFormat = static_cast<AVSampleFormat>(frame->format);
+  const AVSampleFormat packedFormat = av_get_packed_sample_fmt(sampleFormat);
+  const bool planar = av_sample_fmt_is_planar(sampleFormat) != 0;
+  const int bytesPerSample = av_get_bytes_per_sample(sampleFormat);
+  const int channels = frame->ch_layout.nb_channels;
+  if (bytesPerSample <= 0 || channel < 0 || channel >= channels ||
+      sample < 0 || sample >= frame->nb_samples)
+    return 0.0;
+
+  const uint8_t* plane = frame->extended_data[planar ? channel : 0];
+  if (!plane)
+    return 0.0;
+
+  const size_t sampleIndex = planar
+      ? static_cast<size_t>(sample)
+      : static_cast<size_t>(sample) * static_cast<size_t>(channels) + static_cast<size_t>(channel);
+  const uint8_t* value = plane + sampleIndex * static_cast<size_t>(bytesPerSample);
+
+  switch (packedFormat)
+  {
+    case AV_SAMPLE_FMT_U8:
+      return (static_cast<double>(*value) - 128.0) / 128.0;
+    case AV_SAMPLE_FMT_S16:
+    {
+      int16_t sampleValue = 0;
+      std::memcpy(&sampleValue, value, sizeof(sampleValue));
+      return static_cast<double>(sampleValue) / 32768.0;
+    }
+    case AV_SAMPLE_FMT_S32:
+    {
+      int32_t sampleValue = 0;
+      std::memcpy(&sampleValue, value, sizeof(sampleValue));
+      return static_cast<double>(sampleValue) / 2147483648.0;
+    }
+    case AV_SAMPLE_FMT_S64:
+    {
+      int64_t sampleValue = 0;
+      std::memcpy(&sampleValue, value, sizeof(sampleValue));
+      return static_cast<double>(sampleValue) / 9223372036854775808.0;
+    }
+    case AV_SAMPLE_FMT_FLT:
+    {
+      float sampleValue = 0.0f;
+      std::memcpy(&sampleValue, value, sizeof(sampleValue));
+      return std::isfinite(sampleValue) ? static_cast<double>(sampleValue) : 0.0;
+    }
+    case AV_SAMPLE_FMT_DBL:
+    {
+      double sampleValue = 0.0;
+      std::memcpy(&sampleValue, value, sizeof(sampleValue));
+      return std::isfinite(sampleValue) ? sampleValue : 0.0;
+    }
+    default:
+      return 0.0;
+  }
+}
+
+bool AccumulateDecodedFrames(AVCodecContext* decoder, AVFrame* frame, DecodedFrontLevels& levels)
+{
+  for (;;)
+  {
+    const int result = avcodec_receive_frame(decoder, frame);
+    if (result == AVERROR(EAGAIN) || result == AVERROR_EOF)
+      return true;
+    if (result < 0)
+      return false;
+
+    const int leftChannel = av_channel_layout_index_from_channel(&frame->ch_layout, AV_CHAN_FRONT_LEFT);
+    const int rightChannel = av_channel_layout_index_from_channel(&frame->ch_layout, AV_CHAN_FRONT_RIGHT);
+    if (leftChannel < 0 || rightChannel < 0)
+    {
+      av_frame_unref(frame);
+      return false;
+    }
+
+    for (int i = 0; i < frame->nb_samples; ++i)
+    {
+      const double left = ReadDecodedSample(frame, leftChannel, i);
+      const double right = ReadDecodedSample(frame, rightChannel, i);
+      levels.leftSumSquares += left * left;
+      levels.rightSumSquares += right * right;
+      ++levels.sampleCount;
+    }
+    av_frame_unref(frame);
+  }
+}
+
+bool SendPacketAndAccumulate(AVCodecContext* decoder, AVPacket* packet, AVFrame* frame,
+                             DecodedFrontLevels& levels)
+{
+  const int result = avcodec_send_packet(decoder, packet);
+  return result >= 0 && AccumulateDecodedFrames(decoder, frame, levels);
+}
+
+bool FlushDecoder(AVCodecContext* decoder, AVFrame* frame, DecodedFrontLevels& levels)
+{
+  const int result = avcodec_send_packet(decoder, nullptr);
+  if (result < 0 && result != AVERROR_EOF)
+    return false;
+  return AccumulateDecodedFrames(decoder, frame, levels);
+}
+
+bool EncodeStereoTestSignal(SpdifEncoder::Codec codec, int encodedChannels,
+                            std::vector<uint8_t>& encodedBursts)
+{
+  SpdifEncoder encoder;
+  const int64_t bitRate = codec == SpdifEncoder::Codec::DTS ? 1536000 : 640000;
+  if (!InitFor(encoder, 2, AV_SAMPLE_FMT_FLT, 48000, codec, bitRate, encodedChannels))
+    return false;
+
+  const int framesPerPacket = encoder.FramesPerPacket();
+  std::vector<float> input(static_cast<size_t>(framesPerPacket) * 2);
+  std::vector<uint8_t> burst(SpdifEncoder::kMaxBytesPerPacket);
+  constexpr int kPacketCount = 16;
+  constexpr double kLeftAmplitude = 0.20;
+  constexpr double kRightAmplitude = 0.12;
+  constexpr double kLeftFrequency = 440.0;
+  constexpr double kRightFrequency = 997.0;
+  const int expectedBurstBytes = codec == SpdifEncoder::Codec::AC3 ? 6144 : 2048;
+
+  for (int packetIndex = 0; packetIndex < kPacketCount; ++packetIndex)
+  {
+    for (int i = 0; i < framesPerPacket; ++i)
+    {
+      const double time = static_cast<double>(packetIndex * framesPerPacket + i) / 48000.0;
+      input[static_cast<size_t>(i) * 2] = static_cast<float>(
+          kLeftAmplitude * std::sin(2.0 * 3.14159265358979323846 * kLeftFrequency * time));
+      input[static_cast<size_t>(i) * 2 + 1] = static_cast<float>(
+          kRightAmplitude * std::sin(2.0 * 3.14159265358979323846 * kRightFrequency * time));
+    }
+
+    const int bytes = encoder.EncodePacket(reinterpret_cast<const uint8_t*>(input.data()),
+                                           burst.data(), static_cast<int>(burst.size()));
+    if (bytes <= 0 || bytes != expectedBurstBytes)
+      return false;
+    if (codec == SpdifEncoder::Codec::AC3 ? !HasIec61937Sync(burst.data()) : !HasDtsSync(burst.data()))
+      return false;
+    encodedBursts.insert(encodedBursts.end(), burst.begin(), burst.begin() + bytes);
+  }
+
+  return !encodedBursts.empty();
+}
+
+bool DecodeAc3SpdifFrontLevels(const std::vector<uint8_t>& encodedBursts, DecodedFrontLevels& levels)
+{
+  SpdifDecodeResources resources;
+  MemorySpdifInput input{encodedBursts.data(), encodedBursts.size(), 0};
+  resources.format = avformat_alloc_context();
+  if (!resources.format)
+    return false;
+
+  uint8_t* ioBuffer = static_cast<uint8_t*>(av_malloc(32768));
+  if (!ioBuffer)
+    return false;
+
+  resources.io = avio_alloc_context(ioBuffer, 32768, 0, &input, &ReadMemorySpdif, nullptr, nullptr);
+  if (!resources.io)
+  {
+    av_free(ioBuffer);
+    return false;
+  }
+
+  resources.format->pb = resources.io;
+  resources.format->flags |= AVFMT_FLAG_CUSTOM_IO;
+  const AVInputFormat* spdifDemuxer = av_find_input_format("spdif");
+  if (!spdifDemuxer || avformat_open_input(&resources.format, nullptr, spdifDemuxer, nullptr) < 0)
+    return false;
+  if (avformat_find_stream_info(resources.format, nullptr) < 0)
+    return false;
+
+  const int streamIndex = av_find_best_stream(resources.format, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
+  if (streamIndex < 0)
+    return false;
+
+  const AVCodec* codec = avcodec_find_decoder(resources.format->streams[streamIndex]->codecpar->codec_id);
+  if (!codec)
+    return false;
+
+  resources.decoder = avcodec_alloc_context3(codec);
+  resources.packet = av_packet_alloc();
+  resources.frame = av_frame_alloc();
+  if (!resources.decoder || !resources.packet || !resources.frame)
+    return false;
+  if (avcodec_parameters_to_context(resources.decoder,
+                                    resources.format->streams[streamIndex]->codecpar) < 0 ||
+      avcodec_open2(resources.decoder, codec, nullptr) < 0)
+    return false;
+
+  int readResult = 0;
+  while ((readResult = av_read_frame(resources.format, resources.packet)) >= 0)
+  {
+    if (resources.packet->stream_index == streamIndex &&
+        !SendPacketAndAccumulate(resources.decoder, resources.packet, resources.frame, levels))
+      return false;
+    av_packet_unref(resources.packet);
+  }
+
+  if (readResult != AVERROR_EOF)
+    return false;
+  return FlushDecoder(resources.decoder, resources.frame, levels) && levels.sampleCount > 0;
+}
+
+bool DecodeDtsCoreFrontLevels(const std::vector<uint8_t>& encodedBursts, DecodedFrontLevels& levels)
+{
+  SpdifDecodeResources resources;
+  const AVCodec* codec = avcodec_find_decoder(AV_CODEC_ID_DTS);
+  if (!codec)
+    return false;
+
+  resources.decoder = avcodec_alloc_context3(codec);
+  resources.packet = av_packet_alloc();
+  resources.frame = av_frame_alloc();
+  if (!resources.decoder || !resources.packet || !resources.frame ||
+      avcodec_open2(resources.decoder, codec, nullptr) < 0)
+    return false;
+
+  constexpr size_t kDtsBurstBytes = 2048;
+  if (encodedBursts.empty() || encodedBursts.size() % kDtsBurstBytes != 0)
+    return false;
+
+  for (size_t offset = 0; offset < encodedBursts.size(); offset += kDtsBurstBytes)
+  {
+    const uint8_t* data = encodedBursts.data() + offset;
+    if (!HasDtsSync(data) || av_new_packet(resources.packet, static_cast<int>(kDtsBurstBytes)) < 0)
+      return false;
+    std::memcpy(resources.packet->data, data, kDtsBurstBytes);
+    const bool decoded = SendPacketAndAccumulate(resources.decoder, resources.packet,
+                                                  resources.frame, levels);
+    av_packet_unref(resources.packet);
+    if (!decoded)
+      return false;
+  }
+
+  return FlushDecoder(resources.decoder, resources.frame, levels) && levels.sampleCount > 0;
+}
+
+double DifferenceDb(double first, double second)
+{
+  if (first <= 0.0 || second <= 0.0)
+    return std::numeric_limits<double>::infinity();
+  return 20.0 * std::log10(first / second);
 }
 
 } // namespace
@@ -277,6 +591,39 @@ TEST_CASE("diagnostic: 5.1 front-only mode forces all non-front channels to digi
       CHECK(peaks[ch] == 0.0f);
       CHECK(rms[ch] == 0.0f);
     }
+  }
+}
+
+TEST_CASE("roundtrip: stereo source keeps the same decoded front level in 2.0 and 5.1 AC3/DTS")
+{
+  const SpdifEncoder::Codec codecs[] = { SpdifEncoder::Codec::AC3, SpdifEncoder::Codec::DTS };
+  for (const auto codec : codecs)
+  {
+    std::vector<uint8_t> stereoBursts;
+    std::vector<uint8_t> surroundBursts;
+    REQUIRE(EncodeStereoTestSignal(codec, 2, stereoBursts));
+    REQUIRE(EncodeStereoTestSignal(codec, 6, surroundBursts));
+
+    DecodedFrontLevels stereoLevels;
+    DecodedFrontLevels surroundLevels;
+    const bool stereoDecoded = codec == SpdifEncoder::Codec::AC3
+        ? DecodeAc3SpdifFrontLevels(stereoBursts, stereoLevels)
+        : DecodeDtsCoreFrontLevels(stereoBursts, stereoLevels);
+    const bool surroundDecoded = codec == SpdifEncoder::Codec::AC3
+        ? DecodeAc3SpdifFrontLevels(surroundBursts, surroundLevels)
+        : DecodeDtsCoreFrontLevels(surroundBursts, surroundLevels);
+
+    INFO("codec=" << (codec == SpdifEncoder::Codec::AC3 ? "AC-3" : "DTS")
+         << ", 2.0 FL RMS=" << stereoLevels.LeftRms()
+         << ", 5.1 FL RMS=" << surroundLevels.LeftRms()
+         << ", 2.0 FR RMS=" << stereoLevels.RightRms()
+         << ", 5.1 FR RMS=" << surroundLevels.RightRms());
+    REQUIRE(stereoDecoded);
+    REQUIRE(surroundDecoded);
+    CHECK(stereoLevels.sampleCount > 0);
+    CHECK(surroundLevels.sampleCount > 0);
+    CHECK(std::abs(DifferenceDb(surroundLevels.LeftRms(), stereoLevels.LeftRms())) < 1.0);
+    CHECK(std::abs(DifferenceDb(surroundLevels.RightRms(), stereoLevels.RightRms())) < 1.0);
   }
 }
 

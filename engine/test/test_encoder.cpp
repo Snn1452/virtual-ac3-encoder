@@ -218,7 +218,7 @@ TEST_CASE("DTS 6-channel capture is encoded as genuine 2.0")
   const int n = enc.EncodePacket(reinterpret_cast<const uint8_t*>(in.data()), out.data(), static_cast<int>(out.size()));
   REQUIRE(n > 0);
   CHECK(n == 2048);
-  CHECK(HasIec61937Sync(out.data()) || HasDtsSync(out.data()));
+  CHECK((HasIec61937Sync(out.data()) || HasDtsSync(out.data())));
 }
 
 TEST_CASE("DTS 5.1 -> 2048-byte IEC 61937 burst (half rate 768k)")

@@ -81,7 +81,7 @@ int ReadMemorySpdif(void* opaque, uint8_t* buffer, int bufferSize)
   if (!input || !buffer || bufferSize <= 0 || input->offset >= input->size)
     return AVERROR_EOF;
 
-  const size_t bytes = std::min(static_cast<size_t>(bufferSize), input->size - input->offset);
+  const size_t bytes = (std::min)(static_cast<size_t>(bufferSize), input->size - input->offset);
   std::memcpy(buffer, input->data + input->offset, bytes);
   input->offset += bytes;
   return static_cast<int>(bytes);

@@ -63,7 +63,7 @@ static std::string Trim(const std::string& s)
 }
 
 // Load a `key=value` config file (# or ; comments). CLI args override these.
-// Keys: in, in_id, out, out_id, bitrate, safe, loopback, out_spdif.
+// Keys: in, in_id, out, out_id, bitrate, safe, loopback, out_spdif, encoded_channels.
 static void LoadConfigFile(const std::string& path, Config& c)
 {
   std::ifstream f(path);
@@ -95,6 +95,11 @@ static void LoadConfigFile(const std::string& path, Config& c)
     else if (k == "out_spdif") c.outAutoSpdif = truthy(v);
     else if (k == "upmix")     c.upmix = v;
     else if (k == "output_mode") c.outputMode = v;
+    else if (k == "encoded_channels")
+    {
+      if (v == "2" || v == "stereo") c.encodedChannels = 2;
+      else if (v == "6" || v == "5.1") c.encodedChannels = 6;
+    }
     else if (k == "dts_rate")
     {
       if (v == "half" || v == "768000" || v == "768k" || v == "768")
@@ -187,6 +192,13 @@ static void ParseArgs(int argc, char** argv, Config& c)
     else if (a == "--latency" && i + 1 < argc) c.latencyMode = argv[++i];
     else if (a == "--upmix" && i + 1 < argc)   c.upmix = argv[++i];
     else if (a == "--output-mode" && i + 1 < argc) c.outputMode = argv[++i];
+    else if (a == "--encoded-channels" && i + 1 < argc)
+    {
+      const std::string v = argv[++i];
+      if (v == "2" || v == "stereo") c.encodedChannels = 2;
+      else if (v == "6" || v == "5.1") c.encodedChannels = 6;
+      else std::fprintf(stderr, "ignoring invalid encoded channel count: %s\n", v.c_str());
+    }
     else if (a == "--dts-rate" && i + 1 < argc)
     {
       std::string v = argv[++i];
@@ -406,6 +418,9 @@ int main(int argc, char** argv)
       pp.codec = dtsMode ? SpdifEncoder::Codec::DTS : SpdifEncoder::Codec::AC3;
       pp.bitRate = c.bitRate;
       pp.dtsBitRate = c.dtsBitRate;
+      // Automatic routes retain their current 5.1 bitstream layout.
+      pp.encodedChannels = (c.outputMode == "dts" || c.outputMode == "ac3")
+          ? c.encodedChannels : 6;
       pp.safeFrames = effectiveSafe;
       pp.audioDataEvent = capture->AudioDataEvent();
       if (c.upmix == "always")
@@ -435,7 +450,9 @@ int main(int argc, char** argv)
       ac3Out = std::move(output);
       isPcm = false;
       activeRoute = Route::Encoded;
-      std::printf("[AutoMode] active route: %s 5.1 bitstream\n", dtsMode ? "DTS" : "Dolby Digital");
+      std::printf("[Engine] active route: %s %s bitstream\n",
+                  dtsMode ? "DTS" : "Dolby Digital",
+                  pp.encodedChannels == 2 ? "2.0" : "5.1");
       return true;
     }
 
@@ -500,9 +517,12 @@ int main(int argc, char** argv)
       capture->SetRing(ring.get());
 
       const uint32_t effectiveSafe = c.GetEffectiveSafeFrames();
-      std::printf("Mode    : %s\n", autoMode
+      const std::string manualEncodedMode = std::string(dtsMode ? "DTS " : "AC3 ") +
+          (c.encodedChannels == 2 ? "2.0 (test)" : "5.1");
+      const char* modeName = autoMode
           ? (dtsMode ? "AUTO (PCM Stereo / DTS 5.1)" : "AUTO (PCM Stereo / AC3 5.1)")
-          : (manualPcm ? "PCM Stereo" : (dtsMode ? "DTS 5.1" : "AC3 5.1")));
+          : (manualPcm ? "PCM Stereo" : manualEncodedMode.c_str());
+      std::printf("Mode    : %s\n", modeName);
       std::printf("Latency : %s (safeFrames = %u, ~%.1f ms)\n", c.latencyMode.c_str(),
                   effectiveSafe, 1000.0 * effectiveSafe / cf.sampleRate);
 

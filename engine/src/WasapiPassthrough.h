@@ -31,6 +31,7 @@ public:
     SpdifEncoder::Codec codec = SpdifEncoder::Codec::AC3;
     int64_t  bitRate = 640000;
     int64_t  dtsBitRate = 1536000;
+    int      encodedChannels = 6;  // 6 = 5.1 (default), 2 = stereo test.
     uint32_t safeFrames = 1536;    // target excess frames kept buffered (latency vs. safety)
     uint32_t silenceTimeoutMs = AudioActivityDetector::kDefaultSilenceTimeoutMs;
     HANDLE audioDataEvent = nullptr; // non-owning notification while captured PCM is audible

@@ -64,10 +64,11 @@ public:
     int sampleRate = 48000;                         // AC3: 48000 / 44100 / 32000; DTS: 48000
     int64_t bitRate = 640000;                       // AC3-over-optical maximum
     int64_t dtsBitRate = 1536000;                   // DTS: 1536000 (full-rate) or 768000 (half-rate)
+    int encodedChannels = 6;                        // 6 = 5.1 (default), 2 = stereo test.
     AVSampleFormat inSampleFmt = AV_SAMPLE_FMT_FLT; // interleaved input from WASAPI/WAV
     AVChannelLayout inLayout{};                     // caller-owned; copied in Init().
-                                                    // Any layout; downmixed to 5.1 by swr.
-    Upmix upmix = Upmix::Off;                       // stereo->5.1 upmix mode
+                                                    // Converted to the selected output layout by swr.
+    Upmix upmix = Upmix::Off;                       // ignored for stereo 2.0 output
   };
 
   // Open the encoder. Returns false (and logs to stderr) on failure.
@@ -84,6 +85,7 @@ public:
   int FramesPerPacket() const { return framesPerPacket_; }
   // Channels expected in the interleaved input (== inLayout.nb_channels).
   int InChannels() const { return inLayout_.nb_channels; }
+  int OutChannels() const { return codecCtx_ ? codecCtx_->ch_layout.nb_channels : 0; }
 
   // An IEC 61937 AC3 burst is 6144 bytes; DTS burst is 2048 bytes.
   static constexpr int kMaxBytesPerPacket = 6144;

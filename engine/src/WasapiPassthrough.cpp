@@ -26,7 +26,7 @@ AVSampleFormat MapSampleFmt(const CaptureFormat& f)
 
 // Build the AC3-over-S/PDIF format. `extended` uses the full WAVEFORMATEXTENSIBLE_IEC61937
 // (MSDN-canonical); otherwise a plain WAVEFORMATEXTENSIBLE (Kodi-style, broader compat).
-void FillAc3Format(WAVEFORMATEXTENSIBLE_IEC61937& w, int rate, bool extended)
+void FillAc3Format(WAVEFORMATEXTENSIBLE_IEC61937& w, int rate, int encodedChannels, bool extended)
 {
   ZeroMemory(&w, sizeof w);
   WAVEFORMATEXTENSIBLE& x = w.FormatExt;
@@ -37,13 +37,13 @@ void FillAc3Format(WAVEFORMATEXTENSIBLE_IEC61937& w, int rate, bool extended)
   x.Format.nBlockAlign = 4;
   x.Format.nAvgBytesPerSec = rate * 4;
   x.Samples.wValidBitsPerSample = 16;
-  x.dwChannelMask = KSAUDIO_SPEAKER_5POINT1;    // hints encoded 5.1 content
+  x.dwChannelMask = encodedChannels == 2 ? KSAUDIO_SPEAKER_STEREO : KSAUDIO_SPEAKER_5POINT1;
   x.SubFormat = KSDATAFORMAT_SUBTYPE_IEC61937_DOLBY_DIGITAL;
   if (extended)
   {
     x.Format.cbSize = sizeof(WAVEFORMATEXTENSIBLE_IEC61937) - sizeof(WAVEFORMATEX);
     w.dwEncodedSamplesPerSec = rate;
-    w.dwEncodedChannelCount = 6;
+    w.dwEncodedChannelCount = static_cast<DWORD>(encodedChannels);
     w.dwAverageBytesPerSec = 0;
   }
   else
@@ -52,7 +52,7 @@ void FillAc3Format(WAVEFORMATEXTENSIBLE_IEC61937& w, int rate, bool extended)
   }
 }
 
-void FillDtsFormat(WAVEFORMATEXTENSIBLE_IEC61937& w, int rate, bool extended)
+void FillDtsFormat(WAVEFORMATEXTENSIBLE_IEC61937& w, int rate, int encodedChannels, bool extended)
 {
   ZeroMemory(&w, sizeof w);
   WAVEFORMATEXTENSIBLE& x = w.FormatExt;
@@ -63,13 +63,13 @@ void FillDtsFormat(WAVEFORMATEXTENSIBLE_IEC61937& w, int rate, bool extended)
   x.Format.nBlockAlign = 4;
   x.Format.nAvgBytesPerSec = rate * 4;
   x.Samples.wValidBitsPerSample = 16;
-  x.dwChannelMask = KSAUDIO_SPEAKER_5POINT1;
+  x.dwChannelMask = encodedChannels == 2 ? KSAUDIO_SPEAKER_STEREO : KSAUDIO_SPEAKER_5POINT1;
   x.SubFormat = KSDATAFORMAT_SUBTYPE_IEC61937_DTS;
   if (extended)
   {
     x.Format.cbSize = sizeof(WAVEFORMATEXTENSIBLE_IEC61937) - sizeof(WAVEFORMATEX);
     w.dwEncodedSamplesPerSec = rate;
-    w.dwEncodedChannelCount = 6;
+    w.dwEncodedChannelCount = static_cast<DWORD>(encodedChannels);
     w.dwAverageBytesPerSec = 0;
   }
   else
@@ -92,10 +92,10 @@ bool WasapiPassthrough::ProbeAc3(IMMDevice* dev, int rate)
   if (FAILED(dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &c)))
     return false;
   WAVEFORMATEXTENSIBLE_IEC61937 w;
-  FillAc3Format(w, rate, true);
+  FillAc3Format(w, rate, 6, true);
   if (c->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &w.FormatExt.Format, nullptr) == S_OK)
     return true;
-  FillAc3Format(w, rate, false);
+  FillAc3Format(w, rate, 6, false);
   return c->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &w.FormatExt.Format, nullptr) == S_OK;
 }
 
@@ -105,10 +105,10 @@ bool WasapiPassthrough::ProbeDts(IMMDevice* dev, int rate)
   if (FAILED(dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &c)))
     return false;
   WAVEFORMATEXTENSIBLE_IEC61937 w;
-  FillDtsFormat(w, rate, true);
+  FillDtsFormat(w, rate, 6, true);
   if (c->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &w.FormatExt.Format, nullptr) == S_OK)
     return true;
-  FillDtsFormat(w, rate, false);
+  FillDtsFormat(w, rate, 6, false);
   return c->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &w.FormatExt.Format, nullptr) == S_OK;
 }
 bool WasapiPassthrough::Init(IMMDevice* dev, RingBuffer* ring, const CaptureFormat& capFmt,
@@ -118,6 +118,12 @@ bool WasapiPassthrough::Init(IMMDevice* dev, RingBuffer* ring, const CaptureForm
   ring_ = ring;
   capFmt_ = capFmt;
   params_ = p;
+  if (params_.encodedChannels != 2 && params_.encodedChannels != 6)
+  {
+    std::fprintf(stderr, "[WasapiPassthrough] encoded channel count must be 2 or 6 (got %d).\n",
+                 params_.encodedChannels);
+    return false;
+  }
   if (!params_.audioDataEvent)
   {
     std::fprintf(stderr, "[WasapiPassthrough] capture audio event is required for idle wakeups.\n");
@@ -153,6 +159,7 @@ bool WasapiPassthrough::Init(IMMDevice* dev, RingBuffer* ring, const CaptureForm
   ep.sampleRate = rate;
   ep.bitRate = params_.bitRate;
   ep.dtsBitRate = params_.dtsBitRate;
+  ep.encodedChannels = params_.encodedChannels;
   ep.inSampleFmt = inFmt;
   ep.upmix = (params_.upmix != SpdifEncoder::Upmix::Off) ? params_.upmix
            : (params_.upmixSurround ? SpdifEncoder::Upmix::Surround : SpdifEncoder::Upmix::Off);
@@ -194,16 +201,15 @@ bool WasapiPassthrough::InitExclusive(int rate)
   const bool dtsMode = params_.codec == SpdifEncoder::Codec::DTS;
   auto fillFormat = [&](bool isExtended)
   {
-    if (dtsMode) FillDtsFormat(w, rate, isExtended);
-    else FillAc3Format(w, rate, isExtended);
+    if (dtsMode) FillDtsFormat(w, rate, params_.encodedChannels, isExtended);
+    else FillAc3Format(w, rate, params_.encodedChannels, isExtended);
   };
   bool extended = true;
   fillFormat(true);
   HRESULT hr = client_->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &w.FormatExt.Format, nullptr);
   if (hr != S_OK)
   {
-    FillAc3Format(w, rate, false);
-    if (dtsMode) FillDtsFormat(w, rate, false);
+    fillFormat(false);
     extended = false;
     hr = client_->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &w.FormatExt.Format, nullptr);
   }
@@ -213,8 +219,9 @@ bool WasapiPassthrough::InitExclusive(int rate)
                  dtsMode ? "DTS" : "AC3", HrStr(hr).c_str());
     return false;
   }
-  std::printf("[WasapiPassthrough] %s format accepted (%s WAVEFORMATEXTENSIBLE_IEC61937)\n",
-              dtsMode ? "DTS" : "AC3", extended ? "extended" : "plain");
+  std::printf("[WasapiPassthrough] %s %s format accepted (%s WAVEFORMATEXTENSIBLE_IEC61937)\n",
+              dtsMode ? "DTS" : "AC3", params_.encodedChannels == 2 ? "2.0" : "5.1",
+              extended ? "extended" : "plain");
 
   REFERENCE_TIME defPeriod = 0;
   HR_FAIL(client_->GetDevicePeriod(&defPeriod, nullptr), "GetDevicePeriod");
@@ -369,7 +376,7 @@ void WasapiPassthrough::SetMeterActive(bool active)
 
   ms->active = active ? 1u : 0u;
   ms->sampleRate = static_cast<uint32_t>(capFmt_.sampleRate);
-  ms->channels = 6;
+  ms->channels = static_cast<uint32_t>(params_.encodedChannels);
   ms->isDts = (params_.codec == SpdifEncoder::Codec::DTS ? 1u : 0u);
   ms->safeFrames = params_.safeFrames;
   if (!active)

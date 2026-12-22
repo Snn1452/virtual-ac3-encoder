@@ -96,6 +96,11 @@ void SpdifEncoder::ComputeLevels()
     peakLevels_[static_cast<size_t>(ch)].store(peak, std::memory_order_relaxed);
     rmsLevels_[static_cast<size_t>(ch)].store(rms, std::memory_order_relaxed);
   }
+  for (int ch = channels; ch < 6; ++ch)
+  {
+    peakLevels_[static_cast<size_t>(ch)].store(0.0f, std::memory_order_relaxed);
+    rmsLevels_[static_cast<size_t>(ch)].store(0.0f, std::memory_order_relaxed);
+  }
 }
 
 SpdifEncoder::~SpdifEncoder()
@@ -106,6 +111,13 @@ SpdifEncoder::~SpdifEncoder()
 bool SpdifEncoder::Init(const Params& p)
 {
   Close();
+
+  if (p.encodedChannels != 2 && p.encodedChannels != 6)
+  {
+    std::fprintf(stderr, "[SpdifEncoder] encoded channel count must be 2 or 6 (got %d)\n",
+                 p.encodedChannels);
+    return false;
+  }
 
   av_channel_layout_copy(&inLayout_, &p.inLayout);
   inSampleFmt_ = p.inSampleFmt;
@@ -133,24 +145,26 @@ bool SpdifEncoder::Init(const Params& p)
   if (useDts_)
     codecCtx_->strict_std_compliance = FF_COMPLIANCE_EXPERIMENTAL;
 
-  // The encoder (and S/PDIF) carry 5.1.
+  // A stereo test must use a real stereo bitstream, not two active channels in 5.1.
+  AVChannelLayout encStereo = AV_CHANNEL_LAYOUT_STEREO;
   AVChannelLayout enc51back = AV_CHANNEL_LAYOUT_5POINT1_BACK;
   AVChannelLayout enc51side = AV_CHANNEL_LAYOUT_5POINT1;
-  av_channel_layout_copy(&codecCtx_->ch_layout, useDts_ ? &enc51side : &enc51back);
+  const AVChannelLayout& preferredLayout = p.encodedChannels == 2
+      ? encStereo : (useDts_ ? enc51side : enc51back);
+  av_channel_layout_copy(&codecCtx_->ch_layout, &preferredLayout);
 
   int rc = avcodec_open2(codecCtx_, codec, nullptr);
-  if (rc < 0)
+  if (rc < 0 && p.encodedChannels == 6)
   {
     av_channel_layout_uninit(&codecCtx_->ch_layout);
     av_channel_layout_copy(&codecCtx_->ch_layout, useDts_ ? &enc51back : &enc51side);
     rc = avcodec_open2(codecCtx_, codec, nullptr);
-    if (rc < 0) { LogAv("avcodec_open2", rc); return false; }
   }
+  if (rc < 0) { LogAv("avcodec_open2", rc); return false; }
 
   framesPerPacket_ = codecCtx_->frame_size; // 1536 for AC3, 512 for DTS
 
-  // Scratch frame holding the planar-float 5.1 samples. Both the swr path and the
-  // surround-filter path fill this.
+  // Scratch frame in the selected encoded layout (stereo or 5.1).
   frame_ = av_frame_alloc();
   if (!frame_) return false;
   frame_->format = AV_SAMPLE_FMT_FLTP;
@@ -183,8 +197,9 @@ bool SpdifEncoder::Init(const Params& p)
   // Input conditioning: either the `surround` upmix filter (stereo->5.1) or plain swr
   // convert/downmix. When input is already multichannel but upmix is requested, use
   // "dynamic" mode: keep both paths live and detect stereo content at runtime.
-  upmixMode_ = p.upmix;
-  const bool wantUpmix = (p.upmix != Upmix::Off);
+  const bool supportsUpmix = codecCtx_->ch_layout.nb_channels == 6;
+  upmixMode_ = supportsUpmix ? p.upmix : Upmix::Off;
+  const bool wantUpmix = supportsUpmix && p.upmix != Upmix::Off;
   alwaysUpmix_ = (p.upmix == Upmix::Always || p.upmix == Upmix::AlwaysFront);
   useFilter_ = (wantUpmix && inLayout_.nb_channels <= 2);
   dynamicUpmix_ = (wantUpmix && inLayout_.nb_channels > 2);

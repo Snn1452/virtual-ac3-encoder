@@ -42,12 +42,13 @@ bool HasDtsSync(const uint8_t* b)
 // Helper: init an encoder for `channels` interleaved samples in `fmt`.
 bool InitFor(SpdifEncoder& enc, int channels, AVSampleFormat fmt, int rate = 48000,
              SpdifEncoder::Codec codec = SpdifEncoder::Codec::AC3,
-             int64_t dtsBitRate = 768000)
+             int64_t dtsBitRate = 768000, int encodedChannels = 6)
 {
   SpdifEncoder::Params p;
   p.codec = codec;
   p.sampleRate = rate;
   p.dtsBitRate = dtsBitRate;
+  p.encodedChannels = encodedChannels;
   p.inSampleFmt = fmt;
   av_channel_layout_default(&p.inLayout, channels);
   bool ok = enc.Init(p);
@@ -61,6 +62,7 @@ TEST_CASE("default audio configuration does not synthesize surround channels")
 {
   const Config config;
   CHECK(config.upmix == "off");
+  CHECK(config.encodedChannels == 6);
 }
 
 TEST_CASE("init: 5.1 float")
@@ -106,6 +108,24 @@ TEST_CASE("encode: stereo input is accepted")
   std::vector<uint8_t> out(SpdifEncoder::kMaxBytesPerPacket);
   CHECK(enc.EncodePacket(reinterpret_cast<uint8_t*>(in.data()), out.data(),
                          static_cast<int>(out.size())) > 0);
+}
+
+TEST_CASE("encode: 6-channel capture is encoded as genuine 2.0 AC3")
+{
+  SpdifEncoder enc;
+  REQUIRE(InitFor(enc, 6, AV_SAMPLE_FMT_FLT, 48000, SpdifEncoder::Codec::AC3, 768000, 2));
+  CHECK(enc.OutChannels() == 2);
+  CHECK(enc.FramesPerPacket() == 1536);
+  std::vector<float> in(static_cast<size_t>(enc.FramesPerPacket()) * 6, 0.0f);
+  for (int i = 0; i < enc.FramesPerPacket(); ++i) {
+    in[static_cast<size_t>(i) * 6] = 0.1f;
+    in[static_cast<size_t>(i) * 6 + 1] = -0.1f;
+  }
+  std::vector<uint8_t> out(SpdifEncoder::kMaxBytesPerPacket);
+  const int n = enc.EncodePacket(reinterpret_cast<const uint8_t*>(in.data()), out.data(), static_cast<int>(out.size()));
+  REQUIRE(n > 0);
+  CHECK(n == 6144);
+  CHECK(HasIec61937Sync(out.data()));
 }
 
 TEST_CASE("encode: 16-bit integer input is accepted")
@@ -181,6 +201,24 @@ TEST_CASE("DTS 5.1 -> 2048-byte burst (full rate 1536k)")
   REQUIRE(n > 0);
   CHECK(n == 2048);
   CHECK((HasIec61937Sync(out.data()) || HasDtsSync(out.data())));
+}
+
+TEST_CASE("DTS 6-channel capture is encoded as genuine 2.0")
+{
+  SpdifEncoder enc;
+  REQUIRE(InitFor(enc, 6, AV_SAMPLE_FMT_FLT, 48000, SpdifEncoder::Codec::DTS, 1536000, 2));
+  CHECK(enc.OutChannels() == 2);
+  CHECK(enc.FramesPerPacket() == 512);
+  std::vector<float> in(static_cast<size_t>(enc.FramesPerPacket()) * 6, 0.0f);
+  for (int i = 0; i < enc.FramesPerPacket(); ++i) {
+    in[static_cast<size_t>(i) * 6] = 0.1f;
+    in[static_cast<size_t>(i) * 6 + 1] = -0.1f;
+  }
+  std::vector<uint8_t> out(SpdifEncoder::kMaxBytesPerPacket);
+  const int n = enc.EncodePacket(reinterpret_cast<const uint8_t*>(in.data()), out.data(), static_cast<int>(out.size()));
+  REQUIRE(n > 0);
+  CHECK(n == 2048);
+  CHECK(HasIec61937Sync(out.data()) || HasDtsSync(out.data()));
 }
 
 TEST_CASE("DTS 5.1 -> 2048-byte IEC 61937 burst (half rate 768k)")

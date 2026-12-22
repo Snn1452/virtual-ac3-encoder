@@ -131,6 +131,9 @@ Download the latest release from **[Releases](https://github.com/PatalJunior/vir
 - **Dolby Digital 5.1 (`640 kbps` / `448 kbps`)**: Universal AC-3 optical bitstream supported by virtually all AV receivers and soundbars.
 - **PCM Stereo 2.0**: Uncompressed stereo pass-through over WASAPI shared mode.
 
+### Encoded Channel Layout (A/B Test)
+Manual **DTS** and **AC-3** modes default to **5.1**. The Control Center also offers **2.0 Stereo (Test)**, which opens a genuine two-channel FFmpeg encoder and advertises two encoded channels in the IEC 61937/WASAPI format. Multichannel capture is downmixed to stereo by `libswresample`; surround upmix is bypassed. Automatic modes retain their existing 5.1 route, and 5.1 remains the default.
+
 ### Stereo Upmix & Speaker Layout Modes
 - **Dynamic Surround 5.1**: Optional mode that detects stereo content inside multichannel streams and applies the FFmpeg `surround` filter; true 5.1 sources pass through untouched.
 - **Front Stage 3.1 (Home Theater Recommended)**: Dynamically steers vocals to the **Center** speaker and deep bass to the **Subwoofer (LFE)** while keeping rear surrounds completely silent.
@@ -183,6 +186,9 @@ engine.exe --loopback --in "CABLE Input" --out "Realtek Digital Output"
 
 # Capture "CABLE Output" recording endpoint directly
 engine.exe --in "CABLE Output" --out-spdif --bitrate 640000 --upmix surround
+
+# Genuine stereo AC-3 output for an A/B test
+engine.exe --in "CABLE Output" --out-spdif --output-mode ac3 --encoded-channels 2 --upmix off
 ```
 
 | Flag | Description |
@@ -197,6 +203,7 @@ engine.exe --in "CABLE Output" --out-spdif --bitrate 640000 --upmix surround
 | `--bitrate <bps>` | AC-3 bitrate (`640000` or `448000`). |
 | `--safe <frames>` | Target ring-buffer drift floor in sample frames. |
 | `--upmix <mode>` | `surround` (`5.1`), `front` (`3.1`), `3.0`, `2.1`, `always`, `always_front`, or `off`. |
+| `--encoded-channels <2|6>` | For forced `--output-mode dts` or `ac3`: `2` selects genuine stereo test output; `6` keeps 5.1. |
 | `--config <path>` | Path to config file (defaults to `virtual-ac3-encoder.conf` next to `engine.exe`). |
 | `--hidden` / `--log <path>` | Run with hidden console window / append output to log file. |
 

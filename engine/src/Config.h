@@ -66,6 +66,7 @@ struct Config
   // "auto" keeps front-only stereo uncompressed and switches to DTS Core for active multichannel content.
   // Manual modes remain available: "dts", "ac3", and "pcm".
   std::string outputMode = "auto";
+  int encodedChannels = 6; // 6 = 5.1 (default), 2 = stereo test output.
   int64_t dtsBitRate = 1536000; // DTS Core: 1536000 (full-rate 1.5 Mbps) or 768000 (half-rate)
   std::string upmix = "off";
 };

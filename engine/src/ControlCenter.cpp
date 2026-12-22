@@ -85,6 +85,7 @@ bool g_showAllRenderDevices = false;
 
 // Settings
 int g_outputMode = 0; // 0=Auto PCM/DTS, 1=Auto PCM/AC3, 2=DTS, 3=AC3, 4=PCM
+int g_encodedChannels = 0; // 0=5.1 (default), 1=2.0 stereo test
 int g_dtsBitrate = 0; // 0=Full 1536k, 1=Half 768k
 int g_ac3Bitrate = 0; // 0=640k, 1=448k
 int g_latencyPreset = 2; // 0=Extreme, 1=Fast, 2=Balanced, 3=Safe, 4=Relaxed
@@ -428,6 +429,8 @@ void SaveConfiguration(int reloadId = 0) {
         cfg["output_mode"] = "pcm";
     }
 
+    cfg["encoded_channels"] = (g_encodedChannels == 1) ? "2" : "6";
+
     const char* latencies[] = {"extreme", "fast", "balanced", "safe", "relaxed"};
     cfg["latency"] = latencies[std::clamp(g_latencyPreset, 0, 4)];
     cfg.erase("safe"); // Use preset
@@ -473,6 +476,9 @@ void LoadConfiguration() {
     else if (mode == "ac3") g_outputMode = 3;
     else if (mode == "pcm") g_outputMode = 4;
     else g_outputMode = 0;
+
+    const std::string encodedChannels = cfg["encoded_channels"];
+    g_encodedChannels = (encodedChannels == "2" || encodedChannels == "stereo") ? 1 : 0;
 
     const std::string dtsR = cfg["dts_rate"];
     g_dtsBitrate = (dtsR == "half" || dtsR == "768000" || dtsR == "768k") ? 1 : 0;
@@ -664,7 +670,10 @@ void SetupModernAudioStyle() {
 
 // 6-channel VU meters renderer (100% static mathematical layout, zero jitter)
 void DrawSpeakerVUMeters(bool isRunning) {
-    ImGui::TextColored(ImVec4(0.7f, 0.75f, 0.8f, 1.0f), "REAL-TIME 5.1 SPEAKER METERS");
+    const bool stereoBitstream = (g_outputMode == 2 || g_outputMode == 3) && g_encodedChannels == 1;
+    const size_t visibleChannels = stereoBitstream ? 2u : 6u;
+    ImGui::TextColored(ImVec4(0.7f, 0.75f, 0.8f, 1.0f),
+                       stereoBitstream ? "REAL-TIME 2.0 BITSTREAM METERS" : "REAL-TIME 5.1 SPEAKER METERS");
 
     const float colWidth = 56.0f;
     const float colSpacing = 10.0f;
@@ -676,7 +685,7 @@ void DrawSpeakerVUMeters(bool isRunning) {
     if (isRunning && g_meterMem.IsOpen()) {
         const MeterSharedState* state = g_meterMem.Get();
         if (state && state->active) {
-            for (size_t i = 0; i < 6; ++i)
+            for (size_t i = 0; i < visibleChannels; ++i)
                 rawPeaks[i] = state->peakLevels[i];
         }
     }
@@ -688,7 +697,7 @@ void DrawSpeakerVUMeters(bool isRunning) {
     const float meterBottomY = meterTopY + meterHeight;
     const float textY = meterBottomY + 6.0f;
 
-    for (size_t i = 0; i < 6; ++i) {
+    for (size_t i = 0; i < visibleChannels; ++i) {
         // Static horizontal position for channel i (never moves or fluctuates)
         const float colStartX = startPos.x + static_cast<float>(i) * (colWidth + colSpacing);
 
@@ -779,7 +788,8 @@ void DrawSpeakerVUMeters(bool isRunning) {
     }
 
     // Advance cursor past the entire static meter block
-    const float totalWidth = 6.0f * colWidth + 5.0f * colSpacing;
+    const float totalWidth = static_cast<float>(visibleChannels) * colWidth +
+                             static_cast<float>(visibleChannels - 1) * colSpacing;
     const float totalHeight = (textY + headerH + 6.0f) - startPos.y;
     ImGui::Dummy(ImVec2(totalWidth, totalHeight));
 }
@@ -1147,8 +1157,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR pCmdLine, int) {
             const char* modes[] = {
                 "Auto: Uncompressed PCM Stereo / DTS 5.1 Multichannel",
                 "Auto: Uncompressed PCM Stereo / Dolby Digital 5.1",
-                "DTS 5.1 Surround (Always)",
-                "Dolby Digital 5.1 (AC3, Always)",
+                "DTS Bitstream (Always)",
+                "Dolby Digital AC3 Bitstream (Always)",
                 "PCM Stereo 2.0 (Always)"
             };
             if (ImGui::Combo("Encoder Mode", &g_outputMode, modes, IM_ARRAYSIZE(modes))) {
@@ -1173,6 +1183,20 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR pCmdLine, int) {
                 }
             }
 
+            // Encoded channel layout — only available for forced DTS / AC-3.
+            const bool manualEncodedMode = (g_outputMode == 2 || g_outputMode == 3);
+            const char* encodedLayouts[] = { "5.1 Surround (Default)", "2.0 Stereo (Test)" };
+            ImGui::BeginDisabled(!manualEncodedMode);
+            if (ImGui::Combo("Encoded Channel Layout", &g_encodedChannels, encodedLayouts,
+                             IM_ARRAYSIZE(encodedLayouts))) {
+                TriggerApplySettings();
+            }
+            ImGui::EndDisabled();
+            if (!manualEncodedMode)
+                ImGui::TextDisabled("Available only in forced DTS and AC-3 modes; Auto keeps its existing 5.1 route.");
+            else if (g_encodedChannels == 1)
+                ImGui::TextDisabled("Test only: creates a real 2.0 bitstream; upmix is bypassed.");
+
             // Latency Presets
             const char* latencies[] = {
                 "Extreme (~3 ms / 128 smp) - High-End PC Only",
@@ -1195,17 +1219,22 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR pCmdLine, int) {
                 "Always Front Stage 3.1 (Forced 3.1 on All Audio - Rears Silent)",
                 "Off (No Upmix: Preserve Source Channels)"
             };
+            const bool stereoEncodedTest = manualEncodedMode && g_encodedChannels == 1;
+            ImGui::BeginDisabled(stereoEncodedTest);
             if (ImGui::Combo("Stereo Upmix", &g_upmixMode, upmixes, IM_ARRAYSIZE(upmixes))) {
                 TriggerApplySettings();
             }
+            ImGui::EndDisabled();
+            if (stereoEncodedTest)
+                ImGui::TextDisabled("Upmix is unavailable for genuine 2.0 encoded output.");
             ImGui::TextDisabled("Auto uses PCM for front-only stereo or center-only mono; any LFE/surround content or center mixed with another channel uses the selected bitstream.");
             ImGui::TextDisabled("Off disables generated surround channels only; it does not disable the selected encoder.");
 
             ImGui::Spacing();
             const char* activeModeStr = (g_outputMode == 0) ? "Auto (PCM/DTS)" :
                 ((g_outputMode == 1) ? "Auto (PCM/AC3)" :
-                ((g_outputMode == 2) ? "DTS 5.1" :
-                ((g_outputMode == 3) ? "Dolby Digital (AC3)" : "PCM Stereo")));
+                ((g_outputMode == 2) ? (g_encodedChannels == 1 ? "DTS 2.0 (Test)" : "DTS 5.1") :
+                ((g_outputMode == 3) ? (g_encodedChannels == 1 ? "AC3 2.0 (Test)" : "Dolby Digital 5.1") : "PCM Stereo")));
             ImGui::TextColored(ImVec4(0.20f, 0.85f, 0.65f, 1.0f), "[Settings Active: %s | %s Latency]", activeModeStr, latencies[g_latencyPreset]);
         }
 

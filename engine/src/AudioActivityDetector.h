@@ -1,10 +1,11 @@
 // AudioActivityDetector.h
 //
-// Detects audible PCM independently of upmixing. A sample-frame hangover keeps
-// short pauses from repeatedly stopping and restarting the S/PDIF carrier.
+// Detects audible PCM independently of upmixing. The hangover advances from PCM
+// frames when packets arrive and from the steady clock when capture packets stop.
 #pragma once
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -22,6 +23,7 @@ public:
   {
     const uint64_t timeoutProduct = static_cast<uint64_t>(sampleRate) * silenceTimeoutMs;
     silenceTimeoutFrames_ = std::max<uint64_t>(1, (timeoutProduct + 999u) / 1000u);
+    silenceTimeout_ = std::chrono::milliseconds(std::max<uint32_t>(1, silenceTimeoutMs));
     Reset();
   }
 
@@ -29,17 +31,31 @@ public:
   {
     active_ = false;
     silentFrames_ = 0;
+    lastSignalTime_ = {};
   }
 
   bool IsActive() const noexcept { return active_; }
 
+  bool Update() noexcept
+  {
+    if (active_ && lastSignalTime_ != std::chrono::steady_clock::time_point{} &&
+        std::chrono::steady_clock::now() - lastSignalTime_ >= silenceTimeout_)
+    {
+      active_ = false;
+      silentFrames_ = silenceTimeoutFrames_;
+    }
+    return active_;
+  }
+
   bool Observe(const uint8_t* interleaved, size_t frames, size_t channels,
                unsigned bitsPerSample, bool isFloat) noexcept
   {
+    Update();
     if (HasSignal(interleaved, frames, channels, bitsPerSample, isFloat))
     {
       active_ = true;
       silentFrames_ = 0;
+      lastSignalTime_ = std::chrono::steady_clock::now();
       return true;
     }
 
@@ -110,5 +126,7 @@ public:
 private:
   uint64_t silenceTimeoutFrames_ = 36000;
   uint64_t silentFrames_ = 0;
+  std::chrono::milliseconds silenceTimeout_{kDefaultSilenceTimeoutMs};
+  std::chrono::steady_clock::time_point lastSignalTime_{};
   bool active_ = false;
 };

@@ -5,8 +5,10 @@
 #include "PcmSampleNormalizer.h"
 
 #include <array>
+#include <chrono>
 #include <cstring>
 #include <cstdint>
+#include <thread>
 
 TEST_CASE("audio activity ignores digital silence and one-LSB integer dither")
 {
@@ -58,6 +60,20 @@ TEST_CASE("audio activity keeps the carrier through short gaps and idles after t
   audio[0] = 0.05f;
   CHECK(detector.Observe(reinterpret_cast<const uint8_t*>(audio.data()), 512, 6, 32, true));
   CHECK(detector.IsActive());
+}
+
+TEST_CASE("audio activity expires when capture stops delivering packets")
+{
+  AudioActivityDetector detector;
+  detector.Configure(48000, 25);
+
+  std::array<float, 512 * 2> audio{};
+  audio[0] = 0.1f;
+  REQUIRE(detector.Observe(reinterpret_cast<const uint8_t*>(audio.data()), 512, 2, 32, true));
+
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  CHECK_FALSE(detector.Update());
+  CHECK_FALSE(detector.IsActive());
 }
 
 TEST_CASE("audio activity supports signed 16-bit and 32-bit PCM thresholds")

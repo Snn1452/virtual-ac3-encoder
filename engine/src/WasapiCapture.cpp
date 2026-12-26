@@ -179,20 +179,28 @@ void WasapiCapture::ThreadProc()
     }
   };
 
+  auto updateActivity = [&]() {
+    contentDetector_.Update();
+    audioActive_.store(contentDetector_.IsAudioActive(), std::memory_order_relaxed);
+    multichannelActive_.store(contentDetector_.IsMultichannelActive(), std::memory_order_relaxed);
+  };
+
   if (isEventDriven_ && dataEvent_)
   {
     HANDLE waits[2] = { dataEvent_, stopEvent_ };
     while (running_.load(std::memory_order_relaxed))
     {
-      const DWORD waitResult = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+      const DWORD waitResult = WaitForMultipleObjects(2, waits, FALSE, 25);
       if (waitResult == WAIT_OBJECT_0 + 1) // stop
         break;
-      if (waitResult != WAIT_OBJECT_0)
+      if (waitResult == WAIT_OBJECT_0)
+        drain();
+      else if (waitResult != WAIT_TIMEOUT)
       {
         std::fprintf(stderr, "[WasapiCapture] event wait failed: %lu\n", GetLastError());
         break;
       }
-      drain();
+      updateActivity();
     }
   }
   else
@@ -203,6 +211,7 @@ void WasapiCapture::ThreadProc()
       if (WaitForSingleObject(stopEvent_, 1) == WAIT_OBJECT_0)
         break;
       drain();
+      updateActivity();
     }
   }
 

@@ -46,6 +46,13 @@ public:
     multichannelFramesRemaining_ = 0;
   }
 
+  bool Update() noexcept
+  {
+    if (!audioActivity_.Update())
+      multichannelFramesRemaining_ = 0;
+    return audioActivity_.IsActive();
+  }
+
   void Observe(const uint8_t* interleaved, size_t frames) noexcept
   {
     if (!audioActivity_.Observe(interleaved, frames, channels_, bitsPerSample_, isFloat_))

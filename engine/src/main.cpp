@@ -381,6 +381,7 @@ int main(int argc, char** argv)
     bool isPcm = false;
     bool autoMode = false;
     bool dtsMode = false;
+    bool manualPcm = false;
     bool pcmUnavailable = false;
     bool running = false;
 
@@ -411,7 +412,7 @@ int main(int argc, char** argv)
         pcmOut = std::move(output);
         isPcm = true;
         activeRoute = Route::Pcm;
-        std::printf("[AutoMode] active route: uncompressed stereo PCM\n");
+        std::printf("[Engine] active route: uncompressed stereo PCM\n");
         return true;
       }
 
@@ -504,7 +505,7 @@ int main(int argc, char** argv)
 
       autoMode = (c.outputMode == "auto" || c.outputMode == "auto-ac3");
       dtsMode = (c.outputMode == "dts" || c.outputMode == "auto");
-      const bool manualPcm = (c.outputMode == "pcm");
+      manualPcm = (c.outputMode == "pcm");
       const bool encodedOutput = dtsMode || c.outputMode == "ac3" || c.outputMode == "auto-ac3";
       if (!autoMode && !manualPcm && !encodedOutput)
       {
@@ -547,35 +548,35 @@ int main(int argc, char** argv)
       activeRoute = Route::None;
       nextOutputRetry = std::chrono::steady_clock::now();
       if (autoMode)
-      {
         std::printf("[AutoMode] waiting for PCM activity and per-channel content detection.\n");
-        return true;
-      }
-
-      const Route route = manualPcm ? Route::Pcm : Route::Encoded;
-      if (!StartSelectedOutput(c, route))
-      {
-        Stop();
-        return false;
-      }
+      else
+        std::printf("[Engine] waiting for audible PCM before opening the selected output.\n");
       return true;
     }
 
-    void UpdateAutoOutput(const Config& c)
+    void UpdateOutput(const Config& c)
     {
-      if (!running || !autoMode || !capture || !ring)
+      if (!running || !capture || !ring)
         return;
 
       Route desiredRoute = Route::None;
       if (capture->IsAudioActive())
       {
-        // Explicit upmix settings intentionally use the encoder even for stereo input.
-        const bool upmixRequested = c.upmix != "off";
-        desiredRoute = (capture->IsMultichannelActive() || upmixRequested) ? Route::Encoded : Route::Pcm;
-        // If the endpoint cannot open a normal PCM stereo stream, keep audio working
-        // through the selected multichannel encoder instead of repeatedly going silent.
-        if (desiredRoute == Route::Pcm && pcmUnavailable)
-          desiredRoute = Route::Encoded;
+        if (autoMode)
+        {
+          // Explicit upmix settings intentionally use the encoder even for stereo input.
+          const bool upmixRequested = c.upmix != "off";
+          desiredRoute = (capture->IsMultichannelActive() || upmixRequested)
+              ? Route::Encoded : Route::Pcm;
+          // If the endpoint cannot open a normal PCM stereo stream, keep audio working
+          // through the selected multichannel encoder instead of repeatedly going silent.
+          if (desiredRoute == Route::Pcm && pcmUnavailable)
+            desiredRoute = Route::Encoded;
+        }
+        else
+        {
+          desiredRoute = manualPcm ? Route::Pcm : Route::Encoded;
+        }
       }
 
       if (desiredRoute == activeRoute)
@@ -587,10 +588,13 @@ int main(int argc, char** argv)
 
       if (desiredRoute == Route::None)
       {
+        const bool hadOutput = activeRoute != Route::None;
         StopSelectedOutput();
+        if (hadOutput)
+          std::this_thread::sleep_for(std::chrono::milliseconds(40));
         ring->Clear();
         nextOutputRetry = std::chrono::steady_clock::now();
-        std::printf("[AutoMode] no active PCM; digital output idle.\n");
+        std::printf("[Engine] no active PCM; digital output idle and endpoint released.\n");
         return;
       }
 
@@ -604,7 +608,7 @@ int main(int argc, char** argv)
 
       if (!StartSelectedOutput(c, desiredRoute))
       {
-        if (desiredRoute == Route::Pcm)
+        if (autoMode && desiredRoute == Route::Pcm)
         {
           pcmUnavailable = true;
           std::fprintf(stderr,
@@ -614,7 +618,7 @@ int main(int argc, char** argv)
             return;
         }
 
-        std::fprintf(stderr, "[AutoMode] could not start %s output; retrying shortly.\n",
+        std::fprintf(stderr, "[Engine] could not start %s output; retrying shortly.\n",
                      desiredRoute == Route::Pcm ? "PCM" : (dtsMode ? "DTS" : "AC-3"));
         ring->Clear();
         nextOutputRetry = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
@@ -634,6 +638,7 @@ int main(int argc, char** argv)
       running = false;
       autoMode = false;
       dtsMode = false;
+      manualPcm = false;
       pcmUnavailable = false;
       if (hadOutput)
         std::this_thread::sleep_for(std::chrono::milliseconds(40));
@@ -681,7 +686,7 @@ int main(int argc, char** argv)
   while (!g_stop.load())
   {
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    pipeline.UpdateAutoOutput(cfg);
+    pipeline.UpdateOutput(cfg);
     RuntimeControlState control;
     if (LoadRuntimeControlState(controlPath, control))
     {

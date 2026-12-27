@@ -83,6 +83,8 @@ add_executable(engine
   src/WasapiCapture.cpp
   src/WasapiCapture.h
   src/PcmSampleNormalizer.h
+  src/PcmBoundarySmoother.h
+  src/PcmClockDriftController.h
   src/ChannelContentDetector.h
   src/WasapiPassthrough.cpp
   src/WasapiPcmOutput.cpp
@@ -141,6 +143,7 @@ add_executable(unit_tests
   test/test_upmix.cpp
   test/test_audio_activity.cpp
   test/test_channel_content.cpp
+  test/test_pcm_timing.cpp
 )
 target_include_directories(unit_tests PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/doctest"

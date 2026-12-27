@@ -1,5 +1,7 @@
 // WasapiPcmOutput.cpp — shared-mode stereo PCM renderer.
 #include "WasapiPcmOutput.h"
+#include "PcmBoundarySmoother.h"
+#include "PcmClockDriftController.h"
 
 #include <mmreg.h>
 #include <ksmedia.h>
@@ -162,9 +164,24 @@ bool WasapiPcmOutput::Init(IMMDevice* dev, RingBuffer* ring, const CaptureFormat
 
   if (swrResult >= 0 && swr_)
     swrResult = swr_init(swr_);
+  // This call also enables SWR_FLAG_RESAMPLE when the context was initialized
+  // without a resampling stage, allowing bounded clock-drift compensation later.
+  if (swrResult >= 0 && swr_)
+    swrResult = swr_set_compensation(swr_, 0, 0);
 
   av_channel_layout_uninit(&inLayout);
   av_channel_layout_uninit(&outLayout);
+  if (swrResult >= 0 && swr_)
+  {
+    // Prime the resampler's filter history with silence to avoid a cold-filter transient.
+    std::vector<uint8_t> warmupInput(64 * capBytesPerFrame_, 0);
+    std::vector<uint8_t> warmupOutput(64 * outBytesPerFrame_, 0);
+    const uint8_t* warmupInputPlanes[1] = { warmupInput.data() };
+    uint8_t* warmupOutputPlanes[1] = { warmupOutput.data() };
+    const int warmupFrames = swr_convert(swr_, warmupOutputPlanes, 64, warmupInputPlanes, 64);
+    if (warmupFrames < 0)
+      swrResult = warmupFrames;
+  }
   if (swrResult < 0 || !swr_) {
     std::fprintf(stderr, "[WasapiPcmOutput] could not initialize PCM format converter with a safe stereo matrix\n");
     CoTaskMemFree(mix);
@@ -321,106 +338,158 @@ void WasapiPcmOutput::ThreadProc()
 {
   DWORD taskIndex = 0;
   HANDLE mmcss = AvSetMmThreadCharacteristicsW(L"Pro Audio", &taskIndex);
-  const size_t stagingBytes = static_cast<size_t>(bufferFrames_) * capBytesPerFrame_;
-  inputStaging_.assign(stagingBytes, 0);
+
+  constexpr uint32_t kMaximumCorrectionPpm = PcmClockDriftController::kMaximumCorrectionPpm;
+  const size_t maxAdjustmentFrames =
+      (static_cast<size_t>(outRate_) * kMaximumCorrectionPpm + 999999u) / 1000000u + 2u;
+  const size_t maxInputFrames = static_cast<size_t>(bufferFrames_) + maxAdjustmentFrames;
+  inputStaging_.assign(maxInputFrames * capBytesPerFrame_, 0);
+
   const size_t startupReserveFrames =
       std::max<size_t>(safeFrames_, static_cast<size_t>(bufferFrames_));
+  const size_t fadeFrames = std::max<size_t>(1, outRate_ / 100); // 10 ms
   HANDLE waits[2] = { dataEvent_, stopEvent_ };
 
-  while (running_.load(std::memory_order_relaxed)) {
+  PcmClockDriftController driftController;
+  bool driftControllerConfigured = false;
+  bool fadeInPending = true;
+  int compensationDelta = 0;
+  uint64_t outputFramesInWindow = 0;
+  uint64_t queuedFramesInWindow = 0;
+  uint32_t queueSamplesInWindow = 0;
+  uint64_t underrunCount = 0;
+
+  while (running_.load(std::memory_order_relaxed))
+  {
     const DWORD waitResult = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
     if (waitResult == WAIT_OBJECT_0 + 1)
       break;
-    if (waitResult != WAIT_OBJECT_0) {
+    if (waitResult != WAIT_OBJECT_0)
+    {
       std::fprintf(stderr, "[WasapiPcmOutput] render event wait failed: %lu\n", GetLastError());
       break;
     }
 
     UINT32 padding = 0;
     HRESULT hr = client_->GetCurrentPadding(&padding);
-    if (FAILED(hr)) {
+    if (FAILED(hr))
+    {
       std::fprintf(stderr, "[WasapiPcmOutput] GetCurrentPadding failed: %s\n", HrStr(hr).c_str());
       break;
     }
-    if (padding >= bufferFrames_) continue;
+    if (padding >= bufferFrames_)
+      continue;
+
     const UINT32 writableFrames = bufferFrames_ - padding;
-    if (writableFrames == 0) continue;
+    if (writableFrames == 0)
+      continue;
 
     BYTE* output = nullptr;
     hr = render_->GetBuffer(writableFrames, &output);
-    if (FAILED(hr) || !output) {
+    if (FAILED(hr) || !output)
+    {
       std::fprintf(stderr, "[WasapiPcmOutput] GetBuffer failed: %s\n", HrStr(hr).c_str());
       break;
     }
 
-    const size_t wantedBytes = static_cast<size_t>(writableFrames) * capBytesPerFrame_;
-    const size_t availableFrames = ring_->BytesAvailable() / capBytesPerFrame_;
-
-    // Build a stable startup reserve before consuming the capture clock. If a render
-    // event arrives before the ring has enough complete PCM frames, keep the endpoint
-    // clock running with a whole silent block rather than fragmenting the audio block.
-    if (!primed_ && availableFrames < startupReserveFrames + writableFrames)
+    size_t availableFrames = ring_->BytesAvailable() / capBytesPerFrame_;
+    if (!primed_)
     {
-      std::memset(output, 0, static_cast<size_t>(writableFrames) * outBytesPerFrame_);
-      hr = render_->ReleaseBuffer(writableFrames, AUDCLNT_BUFFERFLAGS_SILENT);
-      if (FAILED(hr)) {
-        std::fprintf(stderr, "[WasapiPcmOutput] ReleaseBuffer during startup priming failed: %s\n",
-                     HrStr(hr).c_str());
-        break;
+      if (availableFrames < startupReserveFrames + writableFrames)
+      {
+        fadeInPending = true;
+        std::memset(output, 0, static_cast<size_t>(writableFrames) * outBytesPerFrame_);
+        hr = render_->ReleaseBuffer(writableFrames, AUDCLNT_BUFFERFLAGS_SILENT);
+        if (FAILED(hr))
+        {
+          std::fprintf(stderr, "[WasapiPcmOutput] ReleaseBuffer during startup priming failed: %s\n",
+                       HrStr(hr).c_str());
+          break;
+        }
+        continue;
       }
-      continue;
-    }
-    primed_ = true;
 
-    // Never consume a partial render block. The previous code read whatever happened
-    // to be available and padded the tail with zeros, which inserted discontinuities
-    // when the capture and render clocks were briefly out of phase.
-    if (availableFrames < writableFrames)
+      // Preserve the initial queue instead of trimming it on the first render cycle.
+      // Its post-read fill becomes the reference point for long-term clock correction.
+      const size_t targetQueueFrames = availableFrames > writableFrames
+          ? availableFrames - writableFrames : startupReserveFrames;
+      driftController.Configure(outRate_, static_cast<uint32_t>(
+          std::max(startupReserveFrames, targetQueueFrames)));
+      driftControllerConfigured = true;
+      primed_ = true;
+      std::printf("[WasapiPcmOutput] startup primed with %zu queued frames; applying a %zu-frame PCM fade-in.\n",
+                  availableFrames, fadeFrames);
+    }
+
+    const int inputAdjustment = driftControllerConfigured
+        ? driftController.NextInputFrameAdjustment(writableFrames, compensationDelta) : 0;
+    const int64_t adjustedInputFrames =
+        static_cast<int64_t>(writableFrames) + static_cast<int64_t>(inputAdjustment);
+    const size_t requestedInputFrames = static_cast<size_t>(
+        std::clamp<int64_t>(adjustedInputFrames, 1, static_cast<int64_t>(maxInputFrames)));
+    const size_t requestedInputBytes = requestedInputFrames * capBytesPerFrame_;
+    std::memset(inputStaging_.data(), 0, requestedInputBytes);
+
+    availableFrames = ring_->BytesAvailable() / capBytesPerFrame_;
+    const size_t framesToRead = std::min(availableFrames, requestedInputFrames);
+    const size_t bytesToRead = framesToRead * capBytesPerFrame_;
+    const size_t got = bytesToRead ? ring_->Read(inputStaging_.data(), bytesToRead) : 0;
+    const size_t readFrames = got / capBytesPerFrame_;
+    bool underrun = readFrames < requestedInputFrames;
+    if (underrun)
     {
-      ++underrunCount_;
-      if (underrunCount_ == 1 || (underrunCount_ % 100) == 0)
+      ++underrunCount;
+      if (underrunCount == 1 || (underrunCount % 100) == 0)
+      {
         std::fprintf(stderr,
-                     "[WasapiPcmOutput] input underrun: %llu complete frames available, %u required.\n",
-                     static_cast<unsigned long long>(availableFrames), writableFrames);
-      std::memset(output, 0, static_cast<size_t>(writableFrames) * outBytesPerFrame_);
-      hr = render_->ReleaseBuffer(writableFrames, AUDCLNT_BUFFERFLAGS_SILENT);
-      if (FAILED(hr)) {
-        std::fprintf(stderr, "[WasapiPcmOutput] ReleaseBuffer after underrun failed: %s\n",
-                     HrStr(hr).c_str());
-        break;
+                     "[WasapiPcmOutput] input underrun #%llu: read %zu of %zu requested frames (render=%u).\n",
+                     static_cast<unsigned long long>(underrunCount), readFrames,
+                     requestedInputFrames, writableFrames);
       }
-      continue;
-    }
-
-    const size_t got = ring_->Read(inputStaging_.data(), wantedBytes);
-    if (got != wantedBytes)
-    {
-      std::fprintf(stderr, "[WasapiPcmOutput] ring read mismatch: %zu bytes requested, %zu received.\n",
-                   wantedBytes, got);
-      std::memset(output, 0, static_cast<size_t>(writableFrames) * outBytesPerFrame_);
-      hr = render_->ReleaseBuffer(writableFrames, AUDCLNT_BUFFERFLAGS_SILENT);
-      if (FAILED(hr))
-        std::fprintf(stderr, "[WasapiPcmOutput] ReleaseBuffer after ring mismatch failed: %s\n",
-                     HrStr(hr).c_str());
-      continue;
     }
 
     const uint8_t* inPlanes[1] = { inputStaging_.data() };
     uint8_t* outPlanes[1] = { output };
-    const int produced = swr_convert(swr_, outPlanes, static_cast<int>(writableFrames),
-                                     inPlanes, static_cast<int>(writableFrames));
-    if (produced < 0) {
+    int produced = swr_convert(swr_, outPlanes, static_cast<int>(writableFrames),
+                               inPlanes, static_cast<int>(requestedInputFrames));
+
+    if (produced < 0)
+    {
+      std::fprintf(stderr, "[WasapiPcmOutput] swr_convert failed: %d\n", produced);
+      produced = 0;
       std::memset(output, 0, static_cast<size_t>(writableFrames) * outBytesPerFrame_);
-      std::fprintf(stderr, "[WasapiPcmOutput] swr_convert failed; outputting silence\n");
-    } else {
-      if (static_cast<UINT32>(produced) < writableFrames)
-        std::memset(output + static_cast<size_t>(produced) * outBytesPerFrame_, 0,
-                    static_cast<size_t>(writableFrames - static_cast<UINT32>(produced)) * outBytesPerFrame_);
+      fadeInPending = true;
+    }
+    else if (static_cast<UINT32>(produced) < writableFrames)
+    {
+      underrun = true;
+      std::memset(output + static_cast<size_t>(produced) * outBytesPerFrame_, 0,
+                  static_cast<size_t>(writableFrames - static_cast<UINT32>(produced)) * outBytesPerFrame_);
+    }
+
+    if (produced == 0)
+      fadeInPending = true;
+
+    if (produced > 0)
+    {
+      if (fadeInPending && readFrames > 0)
+      {
+        PcmBoundarySmoother::FadeInHead(output, static_cast<size_t>(produced), 2,
+                                        outBits_, outSampleFmt_ == AV_SAMPLE_FMT_FLT, fadeFrames);
+        fadeInPending = false;
+      }
+      if (underrun)
+      {
+        PcmBoundarySmoother::FadeOutTail(output, static_cast<size_t>(produced), 2, outBits_,
+                                         outSampleFmt_ == AV_SAMPLE_FMT_FLT, fadeFrames);
+        fadeInPending = true;
+      }
+
       ApplyStereoGains(output, static_cast<uint32_t>(produced));
       if (sharedMem_.IsOpen())
       {
         MeterSharedState* ms = sharedMem_.Get();
-        if (ms && produced > 0)
+        if (ms)
         {
           float pL = 0.0f, pR = 0.0f;
           double sqL = 0.0, sqR = 0.0;
@@ -429,7 +498,7 @@ void WasapiPcmOutput::ThreadProc()
             const float* f = reinterpret_cast<const float*>(output);
             for (int i = 0; i < produced; ++i)
             {
-              float l = std::fabs(f[2 * i]), r = std::fabs(f[2 * i + 1]);
+              const float l = std::fabs(f[2 * i]), r = std::fabs(f[2 * i + 1]);
               if (l > pL) pL = l;
               if (r > pR) pR = r;
               sqL += l * l;
@@ -438,10 +507,11 @@ void WasapiPcmOutput::ThreadProc()
           }
           else if (outSampleFmt_ == AV_SAMPLE_FMT_S16)
           {
-            const int16_t* s = reinterpret_cast<const int16_t*>(output);
+            const int16_t* samples = reinterpret_cast<const int16_t*>(output);
             for (int i = 0; i < produced; ++i)
             {
-              float l = std::fabs(s[2 * i] / 32768.0f), r = std::fabs(s[2 * i + 1] / 32768.0f);
+              const float l = std::fabs(samples[2 * i] / 32768.0f);
+              const float r = std::fabs(samples[2 * i + 1] / 32768.0f);
               if (l > pL) pL = l;
               if (r > pR) pR = r;
               sqL += l * l;
@@ -450,11 +520,11 @@ void WasapiPcmOutput::ThreadProc()
           }
           else if (outSampleFmt_ == AV_SAMPLE_FMT_S32)
           {
-            const int32_t* s = reinterpret_cast<const int32_t*>(output);
+            const int32_t* samples = reinterpret_cast<const int32_t*>(output);
             for (int i = 0; i < produced; ++i)
             {
-              float l = static_cast<float>(std::fabs(static_cast<double>(s[2 * i]) / 2147483648.0));
-              float r = static_cast<float>(std::fabs(static_cast<double>(s[2 * i + 1]) / 2147483648.0));
+              const float l = static_cast<float>(std::fabs(static_cast<double>(samples[2 * i]) / 2147483648.0));
+              const float r = static_cast<float>(std::fabs(static_cast<double>(samples[2 * i + 1]) / 2147483648.0));
               if (l > pL) pL = l;
               if (r > pR) pR = r;
               sqL += l * l;
@@ -465,7 +535,8 @@ void WasapiPcmOutput::ThreadProc()
           ms->peakLevels[1] = pR;
           ms->rmsLevels[0] = static_cast<float>(std::sqrt(sqL / produced));
           ms->rmsLevels[1] = static_cast<float>(std::sqrt(sqR / produced));
-          for (int c = 2; c < 6; ++c) {
+          for (int c = 2; c < 6; ++c)
+          {
             ms->peakLevels[c] = 0.0f;
             ms->rmsLevels[c] = 0.0f;
           }
@@ -475,17 +546,46 @@ void WasapiPcmOutput::ThreadProc()
       }
     }
 
-    hr = render_->ReleaseBuffer(writableFrames, 0);
-    if (FAILED(hr)) {
+    hr = render_->ReleaseBuffer(writableFrames,
+        produced == 0 ? AUDCLNT_BUFFERFLAGS_SILENT : 0);
+    if (FAILED(hr))
+    {
       std::fprintf(stderr, "[WasapiPcmOutput] ReleaseBuffer failed: %s\n", HrStr(hr).c_str());
       break;
     }
 
-    if ((cycle_++ % 64) == 0) {
+    if (driftControllerConfigured)
+    {
       const size_t queuedFrames = ring_->BytesAvailable() / capBytesPerFrame_;
-      const size_t target = std::max<size_t>(safeFrames_, static_cast<size_t>(bufferFrames_)) * 2;
-      if (queuedFrames > target)
-        ring_->Discard((queuedFrames - target) * capBytesPerFrame_);
+      queuedFramesInWindow += queuedFrames;
+      ++queueSamplesInWindow;
+      outputFramesInWindow += writableFrames;
+      if (outputFramesInWindow >= outRate_)
+      {
+        const uint32_t averageQueuedFrames = queueSamplesInWindow
+            ? static_cast<uint32_t>(queuedFramesInWindow / queueSamplesInWindow) : 0;
+        const int nextCompensation = driftController.Update(averageQueuedFrames);
+        const int compensationResult = swr_set_compensation(
+            swr_, nextCompensation, static_cast<int>(outRate_));
+        if (compensationResult < 0)
+        {
+          std::fprintf(stderr, "[WasapiPcmOutput] soft clock compensation failed: %d\n",
+                       compensationResult);
+        }
+        else
+        {
+          if (nextCompensation != compensationDelta)
+          {
+            std::fprintf(stderr,
+                         "[WasapiPcmOutput] soft clock correction=%d samples/s, average queue=%u frames, target=%u.\n",
+                         nextCompensation, averageQueuedFrames, driftController.TargetQueueFrames());
+          }
+          compensationDelta = nextCompensation;
+        }
+        outputFramesInWindow -= outRate_;
+        queuedFramesInWindow = 0;
+        queueSamplesInWindow = 0;
+      }
     }
   }
 

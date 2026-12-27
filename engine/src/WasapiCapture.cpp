@@ -1,4 +1,4 @@
-// WasapiCapture.cpp — see WasapiCapture.h.
+// WasapiCapture.cpp — shared-mode event-driven capture and loopback.
 #include "WasapiCapture.h"
 #include "PcmSampleNormalizer.h"
 
@@ -6,6 +6,10 @@
 #include <ksmedia.h>
 
 #include <avrt.h>
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
 #include <vector>
 
 WasapiCapture::~WasapiCapture()
@@ -13,16 +17,16 @@ WasapiCapture::~WasapiCapture()
   Stop();
   if (dataEvent_) CloseHandle(dataEvent_);
   if (audioDataEvent_) CloseHandle(audioDataEvent_);
+  if (activityEvent_) CloseHandle(activityEvent_);
   if (stopEvent_) CloseHandle(stopEvent_);
 }
 
-bool WasapiCapture::Init(IMMDevice* dev, bool loopback, REFERENCE_TIME bufferHns)
+bool WasapiCapture::Init(IMMDevice* dev, bool loopback)
 {
-  loopback_ = loopback;
-  bufferHns_ = (bufferHns > 0) ? bufferHns : 100000;
-  if (loopback_ && bufferHns_ < 200000)
-    bufferHns_ = 200000;
+  if (!dev)
+    return false;
 
+  loopback_ = loopback;
   HR_FAIL(dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &client_), "Activate IAudioClient");
 
   WAVEFORMATEX* mix = nullptr;
@@ -44,31 +48,38 @@ bool WasapiCapture::Init(IMMDevice* dev, bool loopback, REFERENCE_TIME bufferHns
   audioActive_.store(false, std::memory_order_relaxed);
   multichannelActive_.store(false, std::memory_order_relaxed);
 
-  isEventDriven_ = !loopback_;
-  DWORD flags = loopback_ ? AUDCLNT_STREAMFLAGS_LOOPBACK : AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
-  HRESULT hr = client_->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, bufferHns_, 0, mix, nullptr);
-  CoTaskMemFree(mix);
-  if (FAILED(hr)) { std::fprintf(stderr, "[WasapiCapture] Initialize failed: %s\n", HrStr(hr).c_str()); return false; }
+  DWORD flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
+  if (loopback_)
+    flags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
 
-  stopEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr); // manual-reset
-  audioDataEvent_ = CreateEventW(nullptr, FALSE, FALSE, nullptr); // auto-reset, signaled when capture contains audio
-  if (!stopEvent_ || !audioDataEvent_) return false;
-  if (isEventDriven_)
+  // Shared-mode event-driven streams require zero buffer duration and periodicity.
+  // Event-driven loopback is supported on the project's Windows 10 19041+ baseline.
+  HRESULT hr = client_->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 0, 0, mix, nullptr);
+  CoTaskMemFree(mix);
+  if (FAILED(hr))
   {
-    dataEvent_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    if (!dataEvent_) return false;
-    hr = client_->SetEventHandle(dataEvent_);
-    if (FAILED(hr))
-    {
-      HR_FAIL(hr, "SetEventHandle");
-    }
+    std::fprintf(stderr, "[WasapiCapture] shared event-driven Initialize failed: %s\n", HrStr(hr).c_str());
+    return false;
   }
+
+  stopEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  audioDataEvent_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  activityEvent_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  dataEvent_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  if (!stopEvent_ || !audioDataEvent_ || !activityEvent_ || !dataEvent_)
+  {
+    std::fprintf(stderr, "[WasapiCapture] CreateEvent failed: %lu\n", GetLastError());
+    return false;
+  }
+
+  HR_FAIL(client_->SetEventHandle(dataEvent_), "SetEventHandle");
+  HR_FAIL(client_->GetBufferSize(&bufferFrames_), "GetBufferSize");
   HR_FAIL(client_->GetService(__uuidof(IAudioCaptureClient), &capture_), "GetService(IAudioCaptureClient)");
 
-  std::printf("[WasapiCapture] %s (%s): %u ch, %u Hz, %u-bit container / %u valid-bit %s, mask=0x%X\n",
-              loopback_ ? "loopback" : "capture", isEventDriven_ ? "event-driven" : "polled",
-              fmt_.channels, fmt_.sampleRate, fmt_.bits, fmt_.validBits,
-              fmt_.isFloat ? "float" : "int", fmt_.channelMask);
+  std::printf("[WasapiCapture] %s (event-driven): %u ch, %u Hz, %u-bit container / %u valid-bit %s, mask=0x%X, buffer=%u frames (%.2f ms)\n",
+              loopback_ ? "loopback" : "capture", fmt_.channels, fmt_.sampleRate, fmt_.bits, fmt_.validBits,
+              fmt_.isFloat ? "float" : "int", fmt_.channelMask, bufferFrames_,
+              fmt_.sampleRate ? 1000.0 * bufferFrames_ / fmt_.sampleRate : 0.0);
   return true;
 }
 
@@ -81,11 +92,15 @@ bool WasapiCapture::Start()
   }
   if (running_.exchange(true))
     return true;
+
   ResetEvent(stopEvent_);
+  ResetEvent(dataEvent_);
   ResetEvent(audioDataEvent_);
+  ResetEvent(activityEvent_);
   contentDetector_.Reset();
   audioActive_.store(false, std::memory_order_relaxed);
   multichannelActive_.store(false, std::memory_order_relaxed);
+
   HR_FAIL(client_->Start(), "client Start");
   thread_ = std::thread(&WasapiCapture::ThreadProc, this);
   return true;
@@ -95,15 +110,19 @@ void WasapiCapture::Stop()
 {
   if (!running_.exchange(false))
     return;
-  if (stopEvent_) SetEvent(stopEvent_);
-  if (thread_.joinable()) thread_.join();
-  if (client_) {
+  if (stopEvent_)
+    SetEvent(stopEvent_);
+  if (thread_.joinable())
+    thread_.join();
+  if (client_)
+  {
     client_->Stop();
     client_.Reset();
   }
   capture_.Reset();
   if (dataEvent_) { CloseHandle(dataEvent_); dataEvent_ = nullptr; }
   if (audioDataEvent_) { CloseHandle(audioDataEvent_); audioDataEvent_ = nullptr; }
+  if (activityEvent_) { CloseHandle(activityEvent_); activityEvent_ = nullptr; }
   if (stopEvent_) { CloseHandle(stopEvent_); stopEvent_ = nullptr; }
 }
 
@@ -112,21 +131,76 @@ void WasapiCapture::ThreadProc()
   DWORD taskIndex = 0;
   HANDLE mmcss = AvSetMmThreadCharacteristicsW(L"Pro Audio", &taskIndex);
 
-  const size_t bpf = fmt_.bytesPerFrame();
+  const size_t bytesPerFrame = fmt_.bytesPerFrame();
+  const size_t maxPacketBytes = static_cast<size_t>(bufferFrames_) * bytesPerFrame;
   std::vector<uint8_t> normalizedSamples;
+  normalizedSamples.reserve(maxPacketBytes);
+  std::vector<uint8_t> silentSamples(maxPacketBytes, 0);
+  std::vector<uint8_t> missingDataSamples(maxPacketBytes, 0);
   bool loggedAlignmentCorrection = false;
 
+  uint64_t packetsCaptured = 0;
+  uint64_t capturedFrames = 0;
+  uint64_t captureDiscontinuities = 0;
+  uint64_t captureTimestampErrors = 0;
+  uint64_t droppedFrames = 0;
+  size_t peakQueuedFrames = 0;
+  UINT64 lastDevicePosition = 0;
+  UINT64 lastQpcPosition = 0;
+  auto nextStats = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+
+  auto publishActivity = [&]() {
+    const bool audio = contentDetector_.IsAudioActive();
+    const bool multichannel = contentDetector_.IsMultichannelActive();
+    const bool audioChanged = audioActive_.exchange(audio, std::memory_order_relaxed) != audio;
+    const bool channelsChanged = multichannelActive_.exchange(multichannel, std::memory_order_relaxed) != multichannel;
+    if (audioChanged || channelsChanged)
+      SetEvent(activityEvent_);
+  };
+
   auto drain = [&]() {
-    UINT32 packet = 0;
-    while (SUCCEEDED(capture_->GetNextPacketSize(&packet)) && packet > 0)
+    for (;;)
     {
+      UINT32 packetFrames = 0;
+      const HRESULT packetHr = capture_->GetNextPacketSize(&packetFrames);
+      if (FAILED(packetHr))
+      {
+        std::fprintf(stderr, "[WasapiCapture] GetNextPacketSize failed: %s\n", HrStr(packetHr).c_str());
+        break;
+      }
+      if (packetFrames == 0)
+        break;
+
       BYTE* data = nullptr;
       UINT32 frames = 0;
       DWORD flags = 0;
-      if (FAILED(capture_->GetBuffer(&data, &frames, &flags, nullptr, nullptr)))
+      UINT64 devicePosition = 0;
+      UINT64 qpcPosition = 0;
+      const HRESULT getHr = capture_->GetBuffer(&data, &frames, &flags, &devicePosition, &qpcPosition);
+      if (FAILED(getHr))
+      {
+        std::fprintf(stderr, "[WasapiCapture] GetBuffer failed: %s\n", HrStr(getHr).c_str());
         break;
+      }
 
-      const size_t bytes = static_cast<size_t>(frames) * bpf;
+      const size_t bytes = static_cast<size_t>(frames) * bytesPerFrame;
+      if (bytes > maxPacketBytes)
+      {
+        std::fprintf(stderr, "[WasapiCapture] packet exceeded initialized endpoint buffer (%zu > %zu bytes).\n",
+                     bytes, maxPacketBytes);
+        capture_->ReleaseBuffer(frames);
+        continue;
+      }
+
+      ++packetsCaptured;
+      capturedFrames += frames;
+      lastDevicePosition = devicePosition;
+      lastQpcPosition = qpcPosition;
+      if (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY)
+        ++captureDiscontinuities;
+      if (flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR)
+        ++captureTimestampErrors;
+
       const uint8_t* input = data;
       if (!(flags & AUDCLNT_BUFFERFLAGS_SILENT) && input &&
           PcmSampleNormalizer::NormalizeIfRightAligned(input, frames, fmt_.channels,
@@ -142,78 +216,71 @@ void WasapiCapture::ThreadProc()
           loggedAlignmentCorrection = true;
         }
       }
+
       if (flags & AUDCLNT_BUFFERFLAGS_SILENT)
-      {
-        // Keep the timeline continuous and let both detectors observe true silence.
-        static thread_local std::vector<uint8_t> zeros;
-        if (zeros.size() < bytes) zeros.assign(bytes, 0);
-        input = zeros.data();
-      }
+        input = silentSamples.data();
+      if (!input)
+        input = missingDataSamples.data();
 
-      if (input)
+      contentDetector_.Observe(input, frames);
+
+      const size_t written = ring_->WriteAligned(input, bytes, bytesPerFrame);
+      publishActivity();
+      if (written < bytes)
+        droppedFrames += (bytes - written) / bytesPerFrame;
+      const size_t queuedFrames = ring_->BytesAvailable() / bytesPerFrame;
+      peakQueuedFrames = std::max(peakQueuedFrames, queuedFrames);
+
+      // Wake the encoded route on real capture packets; its own detector validates samples.
+      if (written > 0 && !(flags & AUDCLNT_BUFFERFLAGS_SILENT))
+        SetEvent(audioDataEvent_);
+
+      const HRESULT releaseHr = capture_->ReleaseBuffer(frames);
+      if (FAILED(releaseHr))
       {
-        contentDetector_.Observe(input, frames);
-        const bool isAudioActive = contentDetector_.IsAudioActive();
-        audioActive_.store(isAudioActive, std::memory_order_relaxed);
-        multichannelActive_.store(contentDetector_.IsMultichannelActive(), std::memory_order_relaxed);
-        const size_t written = ring_->WriteAligned(input, bytes, bpf);
-        // A normal (non-SILENT) WASAPI packet is a useful wakeup even if the software
-        // activity detector rejects its level/format. The passthrough consumer verifies
-        // actual sample activity before starting the IEC 61937 carrier.
-        if (written > 0 && (isAudioActive || !(flags & AUDCLNT_BUFFERFLAGS_SILENT)))
-          SetEvent(audioDataEvent_);
+        std::fprintf(stderr, "[WasapiCapture] ReleaseBuffer failed: %s\n", HrStr(releaseHr).c_str());
+        break;
       }
-      else
-      {
-        // A null packet without AUDCLNT_BUFFERFLAGS_SILENT is treated as silence.
-        // Never pass a null pointer into the ring or advertise a fake active stream.
-        static thread_local std::vector<uint8_t> missingDataZeros;
-        if (missingDataZeros.size() < bytes)
-          missingDataZeros.assign(bytes, 0);
-        contentDetector_.Observe(missingDataZeros.data(), frames);
-        audioActive_.store(contentDetector_.IsAudioActive(), std::memory_order_relaxed);
-        multichannelActive_.store(contentDetector_.IsMultichannelActive(), std::memory_order_relaxed);
-        ring_->WriteAligned(missingDataZeros.data(), bytes, bpf);
-      }
-      capture_->ReleaseBuffer(frames);
     }
   };
 
-  auto updateActivity = [&]() {
+  HANDLE waits[2] = { dataEvent_, stopEvent_ };
+  while (running_.load(std::memory_order_relaxed))
+  {
+    const DWORD waitResult = WaitForMultipleObjects(2, waits, FALSE, 25);
+    if (waitResult == WAIT_OBJECT_0 + 1)
+      break;
+    if (waitResult != WAIT_OBJECT_0 && waitResult != WAIT_TIMEOUT)
+    {
+      std::fprintf(stderr, "[WasapiCapture] event wait failed: %lu\n", GetLastError());
+      break;
+    }
+
+    // Drain after either an event or timeout. The timeout advances activity expiry even
+    // when an idle loopback endpoint emits no capture packets.
+    drain();
     contentDetector_.Update();
-    audioActive_.store(contentDetector_.IsAudioActive(), std::memory_order_relaxed);
-    multichannelActive_.store(contentDetector_.IsMultichannelActive(), std::memory_order_relaxed);
-  };
+    publishActivity();
 
-  if (isEventDriven_ && dataEvent_)
-  {
-    HANDLE waits[2] = { dataEvent_, stopEvent_ };
-    while (running_.load(std::memory_order_relaxed))
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= nextStats)
     {
-      const DWORD waitResult = WaitForMultipleObjects(2, waits, FALSE, 25);
-      if (waitResult == WAIT_OBJECT_0 + 1) // stop
-        break;
-      if (waitResult == WAIT_OBJECT_0)
-        drain();
-      else if (waitResult != WAIT_TIMEOUT)
-      {
-        std::fprintf(stderr, "[WasapiCapture] event wait failed: %lu\n", GetLastError());
-        break;
-      }
-      updateActivity();
-    }
-  }
-  else
-  {
-    // Polled loopback fallback with 1 ms high-resolution timer
-    while (running_.load(std::memory_order_relaxed))
-    {
-      if (WaitForSingleObject(stopEvent_, 1) == WAIT_OBJECT_0)
-        break;
-      drain();
-      updateActivity();
+      const size_t queuedFrames = ring_->BytesAvailable() / bytesPerFrame;
+      std::fprintf(stderr,
+          "[WasapiCapture] stats: packets=%llu frames=%llu discontinuities=%llu timestampErrors=%llu dropped=%llu queued=%zu/%zu peak=%zu frames; devicePos=%llu qpc100ns=%llu\n",
+          static_cast<unsigned long long>(packetsCaptured),
+          static_cast<unsigned long long>(capturedFrames),
+          static_cast<unsigned long long>(captureDiscontinuities),
+          static_cast<unsigned long long>(captureTimestampErrors),
+          static_cast<unsigned long long>(droppedFrames),
+          queuedFrames, ring_->Capacity() / bytesPerFrame, peakQueuedFrames,
+          static_cast<unsigned long long>(lastDevicePosition),
+          static_cast<unsigned long long>(lastQpcPosition));
+      peakQueuedFrames = queuedFrames;
+      nextStats = now + std::chrono::seconds(10);
     }
   }
 
-  if (mmcss) AvRevertMmThreadCharacteristics(mmcss);
+  if (mmcss)
+    AvRevertMmThreadCharacteristics(mmcss);
 }

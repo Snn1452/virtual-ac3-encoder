@@ -19,10 +19,10 @@ struct CaptureFormat
 {
   unsigned channels = 0;
   unsigned sampleRate = 0;
-  unsigned bits = 0;       // container bits per sample in the captured stream
-  unsigned validBits = 0;  // valid PCM bits; may be less than the container width
-  bool     isFloat = false;
-  uint32_t channelMask = 0; // WASAPI speaker mask (0 if unknown)
+  unsigned bits = 0;
+  unsigned validBits = 0;
+  bool isFloat = false;
+  uint32_t channelMask = 0;
 
   size_t bytesPerFrame() const { return static_cast<size_t>(channels) * (bits / 8); }
 };
@@ -33,40 +33,35 @@ public:
   WasapiCapture() = default;
   ~WasapiCapture();
 
-  // Opens `dev` for shared capture and learns its mix format.
-  //   loopback == false: a real capture endpoint, event-driven.
-  //   loopback == true : a RENDER endpoint captured via AUDCLNT_STREAMFLAGS_LOOPBACK (polled;
-  //                      loopback streams don't support event-driven mode). This is how the
-  //                      engine reads the virtual 5.1 sink's mix.
-  //   bufferHns: WASAPI buffer duration in 100ns units (e.g. 100000 = 10ms, 200000 = 20ms)
-  bool Init(IMMDevice* dev, bool loopback = false, REFERENCE_TIME bufferHns = 100000);
-  // Destination ring for captured samples (set before Start, once it can be sized).
+  // Both recording endpoints and render-endpoint loopback use shared-mode event capture.
+  bool Init(IMMDevice* dev, bool loopback = false);
   void SetRing(RingBuffer* ring) { ring_ = ring; }
   bool Start();
   void Stop();
 
   const CaptureFormat& Format() const { return fmt_; }
   HANDLE AudioDataEvent() const { return audioDataEvent_; }
+  HANDLE ActivityEvent() const { return activityEvent_; }
   bool IsAudioActive() const { return audioActive_.load(std::memory_order_relaxed); }
   bool IsMultichannelActive() const { return multichannelActive_.load(std::memory_order_relaxed); }
 
 private:
   void ThreadProc();
 
-  RingBuffer*               ring_ = nullptr;
-  ChannelContentDetector    contentDetector_;
-  std::atomic_bool          audioActive_{false};
-  std::atomic_bool          multichannelActive_{false};
-  ComPtr<IAudioClient>      client_;
+  RingBuffer* ring_ = nullptr;
+  ChannelContentDetector contentDetector_;
+  std::atomic_bool audioActive_{false};
+  std::atomic_bool multichannelActive_{false};
+  ComPtr<IAudioClient> client_;
   ComPtr<IAudioCaptureClient> capture_;
-  CaptureFormat             fmt_;
+  CaptureFormat fmt_{};
 
-  bool                      loopback_ = false;
-  bool                      isEventDriven_ = false;
-  REFERENCE_TIME            bufferHns_ = 100000;
-  HANDLE                    dataEvent_ = nullptr;
-  HANDLE                    audioDataEvent_ = nullptr;
-  HANDLE                    stopEvent_ = nullptr;
-  std::thread               thread_;
-  std::atomic_bool          running_{false};
+  bool loopback_ = false;
+  UINT32 bufferFrames_ = 0;
+  HANDLE dataEvent_ = nullptr;
+  HANDLE audioDataEvent_ = nullptr;
+  HANDLE activityEvent_ = nullptr;
+  HANDLE stopEvent_ = nullptr;
+  std::thread thread_;
+  std::atomic_bool running_{false};
 };

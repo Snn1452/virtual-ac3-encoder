@@ -62,10 +62,10 @@ TEST_CASE("audio activity keeps the carrier through short gaps and idles after t
   CHECK(detector.IsActive());
 }
 
-TEST_CASE("default audio activity hold bridges brief quiet gaps")
+TEST_CASE("configured three-second audio activity hold bridges Windows speaker-test gaps")
 {
   AudioActivityDetector detector;
-  detector.Configure(48000);
+  detector.Configure(48000, 3000);
 
   std::array<float, 512 * 2> audio{};
   audio[0] = 0.1f;

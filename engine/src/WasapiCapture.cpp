@@ -44,7 +44,13 @@ bool WasapiCapture::Init(IMMDevice* dev, bool loopback)
     fmt_.validBits = ext->Samples.wValidBitsPerSample ? ext->Samples.wValidBitsPerSample : mix->wBitsPerSample;
     fmt_.isFloat = (ext->SubFormat == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT);
   }
-  contentDetector_.Configure(fmt_.channels, fmt_.sampleRate, fmt_.channelMask, fmt_.bits, fmt_.isFloat);
+  // Keep a live PCM/S/PDIF endpoint across the short gaps between Windows speaker-test
+  // tones and other brief source pauses, while retaining the detector's 750 ms default
+  // for other users of ChannelContentDetector.
+  constexpr uint32_t kOutputSilenceHangoverMs = 3000;
+  contentDetector_.Configure(fmt_.channels, fmt_.sampleRate, fmt_.channelMask, fmt_.bits,
+                             fmt_.isFloat, ChannelContentDetector::kDefaultMultichannelHoldMs,
+                             kOutputSilenceHangoverMs);
   audioActive_.store(false, std::memory_order_relaxed);
   multichannelActive_.store(false, std::memory_order_relaxed);
 

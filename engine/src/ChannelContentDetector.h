@@ -21,7 +21,8 @@ public:
 
   void Configure(unsigned channels, unsigned sampleRate, uint32_t channelMask,
                  unsigned bitsPerSample, bool isFloat,
-                 uint32_t multichannelHoldMs = kDefaultMultichannelHoldMs) noexcept
+                 uint32_t multichannelHoldMs = kDefaultMultichannelHoldMs,
+                 uint32_t audioSilenceTimeoutMs = AudioActivityDetector::kDefaultSilenceTimeoutMs) noexcept
   {
     channels_ = channels;
     sampleRate_ = sampleRate;
@@ -37,7 +38,7 @@ public:
         (channelMask_ == 0 || PopCount(channelMask_) != channels_ ||
          (channelMask_ & (kFrontLeft | kFrontRight)) != (kFrontLeft | kFrontRight));
 
-    audioActivity_.Configure(sampleRate_, AudioActivityDetector::kDefaultSilenceTimeoutMs);
+    audioActivity_.Configure(sampleRate_, audioSilenceTimeoutMs);
   }
 
   void Reset() noexcept

@@ -9,12 +9,27 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
 
 class PcmClockDriftController
 {
 public:
   static constexpr uint32_t kMaximumCorrectionPpm = 250;
   static constexpr double kProportionalGain = 0.05;
+
+  static uint32_t MeasureQueueFrames(uint64_t captureFrames, uint64_t fifoFrames,
+                                     uint64_t converterDelayFrames,
+                                     uint64_t renderPaddingFrames) noexcept
+  {
+    constexpr uint64_t maximum = std::numeric_limits<uint32_t>::max();
+    uint64_t total = 0;
+    const uint64_t components[] = {
+      captureFrames, fifoFrames, converterDelayFrames, renderPaddingFrames
+    };
+    for (const uint64_t component : components)
+      total += std::min(component, maximum - total);
+    return static_cast<uint32_t>(total);
+  }
 
   void Configure(uint32_t sampleRate, uint32_t targetQueueFrames) noexcept
   {

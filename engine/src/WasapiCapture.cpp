@@ -47,7 +47,7 @@ bool WasapiCapture::Init(IMMDevice* dev, bool loopback)
   // Keep a live PCM/S/PDIF endpoint across the short gaps between Windows speaker-test
   // tones and other brief source pauses, while retaining the detector's 750 ms default
   // for other users of ChannelContentDetector.
-  constexpr uint32_t kOutputSilenceHangoverMs = 3000;
+  constexpr uint32_t kOutputSilenceHangoverMs = 15000;
   contentDetector_.Configure(fmt_.channels, fmt_.sampleRate, fmt_.channelMask, fmt_.bits,
                              fmt_.isFloat, ChannelContentDetector::kDefaultMultichannelHoldMs,
                              kOutputSilenceHangoverMs);

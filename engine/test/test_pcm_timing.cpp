@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 
 TEST_CASE("PCM fade-in starts at exact silence and reaches unity smoothly")
 {
@@ -61,6 +62,23 @@ TEST_CASE("PCM drift correction stays within the configured ppm ceiling")
       (48000u * PcmClockDriftController::kMaximumCorrectionPpm + 999999u) / 1000000u);
   CHECK(std::abs(controller.Update(12000)) <= maxDelta);
   CHECK(std::abs(controller.Update(0)) <= maxDelta);
+}
+
+TEST_CASE("PCM drift queue measurement includes frames already queued in WASAPI")
+{
+  const uint32_t queued = PcmClockDriftController::MeasureQueueFrames(1312, 32, 16, 480);
+  CHECK(queued == 1840);
+
+  PcmClockDriftController controller;
+  controller.Configure(48000, queued);
+  CHECK(controller.Update(queued) == 0);
+}
+
+TEST_CASE("PCM drift queue measurement saturates without overflowing")
+{
+  CHECK(PcmClockDriftController::MeasureQueueFrames(
+      std::numeric_limits<uint64_t>::max(), 1, 1, 1) ==
+      std::numeric_limits<uint32_t>::max());
 }
 
 TEST_CASE("PCM output FIFO retains resampler surplus across fixed WASAPI blocks")

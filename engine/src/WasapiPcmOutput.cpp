@@ -480,18 +480,6 @@ void WasapiPcmOutput::ThreadProc()
       fadeInPending = true;
     }
 
-    if (!driftControllerConfigured && primed_)
-    {
-      const int64_t converterDelay = std::max<int64_t>(0, swr_get_delay(swr_, outRate_));
-      const uint64_t queuedFrames =
-          static_cast<uint64_t>(ring_->BytesAvailable() / capBytesPerFrame_) +
-          outputFifo.AvailableFrames() + static_cast<uint64_t>(converterDelay);
-      const uint32_t targetQueueFrames = static_cast<uint32_t>(std::min<uint64_t>(
-          std::max<uint64_t>(startupReserveFrames, queuedFrames),
-          std::numeric_limits<uint32_t>::max()));
-      driftController.Configure(outRate_, targetQueueFrames);
-      driftControllerConfigured = true;
-    }
 
     const size_t realFrames = outputFifo.Read(output, writableFrames);
     if (realFrames < writableFrames)
@@ -595,40 +583,65 @@ void WasapiPcmOutput::ThreadProc()
       break;
     }
 
-    if (driftControllerConfigured)
+    UINT32 renderPadding = 0;
+    const HRESULT paddingHr = client_->GetCurrentPadding(&renderPadding);
+    if (FAILED(paddingHr))
+    {
+      std::fprintf(stderr, "[WasapiPcmOutput] GetCurrentPadding after render failed: %s\n",
+                   HrStr(paddingHr).c_str());
+    }
+    else
     {
       const int64_t converterDelay = std::max<int64_t>(0, swr_get_delay(swr_, outRate_));
-      const uint64_t queuedFrames =
-          static_cast<uint64_t>(ring_->BytesAvailable() / capBytesPerFrame_) +
-          outputFifo.AvailableFrames() + static_cast<uint64_t>(converterDelay);
-      queuedFramesInWindow += queuedFrames;
-      ++queueSamplesInWindow;
-      outputFramesInWindow += writableFrames;
-      if (outputFramesInWindow >= outRate_)
+      const size_t captureFrames = ring_->BytesAvailable() / capBytesPerFrame_;
+      const size_t fifoFrames = outputFifo.AvailableFrames();
+      const uint32_t queuedFrames = PcmClockDriftController::MeasureQueueFrames(
+          captureFrames, fifoFrames, static_cast<uint64_t>(converterDelay), renderPadding);
+
+      if (!driftControllerConfigured && primed_)
       {
-        const uint32_t averageQueuedFrames = queueSamplesInWindow
-            ? static_cast<uint32_t>(queuedFramesInWindow / queueSamplesInWindow) : 0;
-        const int nextCompensation = driftController.Update(averageQueuedFrames);
-        const int compensationResult = swr_set_compensation(
-            swr_, nextCompensation, static_cast<int>(outRate_));
-        if (compensationResult < 0)
+        const uint32_t minimumTarget = static_cast<uint32_t>(std::min<size_t>(
+            startupReserveFrames, std::numeric_limits<uint32_t>::max()));
+        const uint32_t targetQueueFrames = std::max(minimumTarget, queuedFrames);
+        driftController.Configure(outRate_, targetQueueFrames);
+        driftControllerConfigured = true;
+        std::printf(
+            "[WasapiPcmOutput] clock baseline: capture=%zu fifo=%zu swrDelay=%lld renderPadding=%u total=%u target=%u frames.\n",
+            captureFrames, fifoFrames, static_cast<long long>(converterDelay),
+            renderPadding, queuedFrames, targetQueueFrames);
+      }
+
+      if (driftControllerConfigured)
+      {
+        queuedFramesInWindow += queuedFrames;
+        ++queueSamplesInWindow;
+        outputFramesInWindow += writableFrames;
+        if (outputFramesInWindow >= outRate_)
         {
-          std::fprintf(stderr, "[WasapiPcmOutput] soft clock compensation failed: %d\n",
-                       compensationResult);
-        }
-        else
-        {
-          if (nextCompensation != compensationDelta)
+          const uint32_t averageQueuedFrames = queueSamplesInWindow
+              ? static_cast<uint32_t>(queuedFramesInWindow / queueSamplesInWindow) : 0;
+          const int nextCompensation = driftController.Update(averageQueuedFrames);
+          const int compensationResult = swr_set_compensation(
+              swr_, nextCompensation, static_cast<int>(outRate_));
+          if (compensationResult < 0)
           {
-            std::fprintf(stderr,
-                         "[WasapiPcmOutput] soft clock correction=%d samples/s, average queue=%u frames, target=%u.\n",
-                         nextCompensation, averageQueuedFrames, driftController.TargetQueueFrames());
+            std::fprintf(stderr, "[WasapiPcmOutput] soft clock compensation failed: %s\n",
+                         HrStr(compensationResult).c_str());
           }
-          compensationDelta = nextCompensation;
+          else
+          {
+            if (nextCompensation != compensationDelta)
+            {
+              std::fprintf(stderr,
+                           "[WasapiPcmOutput] soft clock correction=%d samples/s, average queue=%u frames, target=%u.\n",
+                           nextCompensation, averageQueuedFrames, driftController.TargetQueueFrames());
+            }
+            compensationDelta = nextCompensation;
+          }
+          outputFramesInWindow -= outRate_;
+          queuedFramesInWindow = 0;
+          queueSamplesInWindow = 0;
         }
-        outputFramesInWindow -= outRate_;
-        queuedFramesInWindow = 0;
-        queueSamplesInWindow = 0;
       }
     }
   }

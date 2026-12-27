@@ -62,6 +62,24 @@ TEST_CASE("audio activity keeps the carrier through short gaps and idles after t
   CHECK(detector.IsActive());
 }
 
+TEST_CASE("default audio activity hold bridges brief quiet gaps")
+{
+  AudioActivityDetector detector;
+  detector.Configure(48000);
+
+  std::array<float, 512 * 2> audio{};
+  audio[0] = 0.1f;
+  std::array<float, 512 * 2> silence{};
+  REQUIRE(detector.Observe(reinterpret_cast<const uint8_t*>(audio.data()), 512, 2, 32, true));
+
+  for (int i = 0; i < 281; ++i)
+    CHECK(detector.Observe(reinterpret_cast<const uint8_t*>(silence.data()), 512, 2, 32, true));
+  CHECK(detector.IsActive());
+
+  CHECK_FALSE(detector.Observe(reinterpret_cast<const uint8_t*>(silence.data()), 512, 2, 32, true));
+  CHECK_FALSE(detector.IsActive());
+}
+
 TEST_CASE("audio activity expires when capture stops delivering packets")
 {
   AudioActivityDetector detector;

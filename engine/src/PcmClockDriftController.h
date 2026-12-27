@@ -1,8 +1,8 @@
 // PcmClockDriftController.h
 //
 // Converts average PCM queue-fill error into a bounded, soft resampler correction.
-// Positive sampleDelta asks libswresample for more output per input sample; negative
-// sampleDelta consumes input slightly faster to bring an over-filled queue down.
+// The correction is applied only through libswresample; input frame counts are never
+// independently adjusted, which would apply the same clock correction twice.
 #pragma once
 
 #include <algorithm>
@@ -20,7 +20,6 @@ public:
   {
     sampleRate_ = sampleRate;
     targetQueueFrames_ = targetQueueFrames;
-    inputFrameRemainderNumerator_ = 0;
   }
 
   int Update(uint32_t averageQueuedFrames) const noexcept
@@ -42,24 +41,10 @@ public:
                                         static_cast<long long>(maxDelta)));
   }
 
-  int NextInputFrameAdjustment(uint32_t outputFrames, int sampleDelta) noexcept
-  {
-    if (sampleRate_ == 0 || outputFrames == 0 || sampleDelta == 0)
-      return 0;
-
-    inputFrameRemainderNumerator_ +=
-        -static_cast<int64_t>(sampleDelta) * static_cast<int64_t>(outputFrames);
-    const int adjustment = static_cast<int>(inputFrameRemainderNumerator_ /
-                                            static_cast<int64_t>(sampleRate_));
-    inputFrameRemainderNumerator_ -=
-        static_cast<int64_t>(adjustment) * static_cast<int64_t>(sampleRate_);
-    return adjustment;
-  }
 
   uint32_t TargetQueueFrames() const noexcept { return targetQueueFrames_; }
 
 private:
   uint32_t sampleRate_ = 0;
   uint32_t targetQueueFrames_ = 0;
-  int64_t inputFrameRemainderNumerator_ = 0;
 };

@@ -14,7 +14,7 @@
 class AudioActivityDetector
 {
 public:
-  static constexpr uint32_t kDefaultSilenceTimeoutMs = 750;
+  static constexpr uint32_t kDefaultSilenceTimeoutMs = 3000;
   static constexpr float kFloatThreshold = 0.0000316227766f; // -90 dBFS
   static constexpr int32_t kInt16Threshold = 2;               // nearest S16 step above -90 dBFS
   static constexpr int64_t kInt32Threshold = 67861;           // nearest S32 step above -90 dBFS

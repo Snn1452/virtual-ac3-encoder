@@ -85,6 +85,7 @@ add_executable(engine
   src/PcmSampleNormalizer.h
   src/PcmBoundarySmoother.h
   src/PcmClockDriftController.h
+  src/PcmOutputFifo.h
   src/ChannelContentDetector.h
   src/WasapiPassthrough.cpp
   src/WasapiPcmOutput.cpp

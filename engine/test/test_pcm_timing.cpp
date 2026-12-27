@@ -2,10 +2,12 @@
 #include "doctest.h"
 #include "PcmBoundarySmoother.h"
 #include "PcmClockDriftController.h"
+#include "PcmOutputFifo.h"
 
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 
 TEST_CASE("PCM fade-in starts at exact silence and reaches unity smoothly")
 {
@@ -61,18 +63,50 @@ TEST_CASE("PCM drift correction stays within the configured ppm ceiling")
   CHECK(std::abs(controller.Update(0)) <= maxDelta);
 }
 
-TEST_CASE("fractional PCM input correction accumulates without periodic frame jumps")
+TEST_CASE("PCM output FIFO retains resampler surplus across fixed WASAPI blocks")
 {
-  PcmClockDriftController controller;
-  controller.Configure(48000, 2000);
+  PcmOutputFifo fifo;
+  REQUIRE(fifo.Configure(8, sizeof(int16_t) * 2));
 
-  int totalAdjustment = 0;
-  for (int i = 0; i < 10; ++i)
-    totalAdjustment += controller.NextInputFrameAdjustment(480, -10);
-  CHECK(totalAdjustment == 1);
+  std::array<int16_t, 12> firstSamples{};
+  for (int frame = 0; frame < 6; ++frame)
+  {
+    firstSamples[frame * 2] = static_cast<int16_t>(frame);
+    firstSamples[frame * 2 + 1] = static_cast<int16_t>(frame + 100);
+  }
+  std::memcpy(fifo.WritableData(), firstSamples.data(), sizeof(firstSamples));
+  REQUIRE(fifo.Commit(6));
 
-  totalAdjustment = 0;
-  for (int i = 0; i < 10; ++i)
-    totalAdjustment += controller.NextInputFrameAdjustment(480, 10);
-  CHECK(totalAdjustment == -1);
+  std::array<int16_t, 8> firstBlock{};
+  CHECK(fifo.Read(reinterpret_cast<uint8_t*>(firstBlock.data()), 4) == 4);
+  CHECK(firstBlock[0] == 0);
+  CHECK(firstBlock[2] == 1);
+  CHECK(firstBlock[6] == 3);
+  CHECK(fifo.AvailableFrames() == 2);
+
+  std::array<int16_t, 8> secondSamples{};
+  for (int frame = 0; frame < 4; ++frame)
+  {
+    secondSamples[frame * 2] = static_cast<int16_t>(frame + 6);
+    secondSamples[frame * 2 + 1] = static_cast<int16_t>(frame + 106);
+  }
+  std::memcpy(fifo.WritableData(), secondSamples.data(), sizeof(secondSamples));
+  REQUIRE(fifo.Commit(4));
+
+  std::array<int16_t, 8> secondBlock{};
+  CHECK(fifo.Read(reinterpret_cast<uint8_t*>(secondBlock.data()), 4) == 4);
+  CHECK(secondBlock[0] == 4);
+  CHECK(secondBlock[2] == 5);
+  CHECK(secondBlock[4] == 6);
+  CHECK(secondBlock[6] == 7);
+  CHECK(fifo.AvailableFrames() == 2);
+}
+
+TEST_CASE("PCM output FIFO rejects writes beyond preallocated capacity")
+{
+  PcmOutputFifo fifo;
+  REQUIRE(fifo.Configure(4, sizeof(float) * 2));
+
+  CHECK_FALSE(fifo.Commit(5));
+  CHECK(fifo.FreeFrames() == 4);
 }

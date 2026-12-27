@@ -2,6 +2,7 @@
 #include "WasapiPcmOutput.h"
 #include "PcmBoundarySmoother.h"
 #include "PcmClockDriftController.h"
+#include "PcmOutputFifo.h"
 
 #include <mmreg.h>
 #include <ksmedia.h>
@@ -339,11 +340,19 @@ void WasapiPcmOutput::ThreadProc()
   DWORD taskIndex = 0;
   HANDLE mmcss = AvSetMmThreadCharacteristicsW(L"Pro Audio", &taskIndex);
 
-  constexpr uint32_t kMaximumCorrectionPpm = PcmClockDriftController::kMaximumCorrectionPpm;
-  const size_t maxAdjustmentFrames =
-      (static_cast<size_t>(outRate_) * kMaximumCorrectionPpm + 999999u) / 1000000u + 2u;
-  const size_t maxInputFrames = static_cast<size_t>(bufferFrames_) + maxAdjustmentFrames;
+  constexpr size_t kInputMarginFrames = 32;
+  const size_t maxInputFrames = static_cast<size_t>(bufferFrames_) + kInputMarginFrames;
   inputStaging_.assign(maxInputFrames * capBytesPerFrame_, 0);
+
+  PcmOutputFifo outputFifo;
+  const size_t fifoCapacityFrames = static_cast<size_t>(bufferFrames_) * 3 + 128;
+  if (!outputFifo.Configure(fifoCapacityFrames, outBytesPerFrame_))
+  {
+    std::fprintf(stderr, "[WasapiPcmOutput] could not allocate the resampler output FIFO.\n");
+    if (mmcss) AvRevertMmThreadCharacteristics(mmcss);
+    running_.store(false, std::memory_order_relaxed);
+    return;
+  }
 
   const size_t startupReserveFrames =
       std::max<size_t>(safeFrames_, static_cast<size_t>(bufferFrames_));
@@ -392,10 +401,10 @@ void WasapiPcmOutput::ThreadProc()
       break;
     }
 
-    size_t availableFrames = ring_->BytesAvailable() / capBytesPerFrame_;
+    size_t availableInputFrames = ring_->BytesAvailable() / capBytesPerFrame_;
     if (!primed_)
     {
-      if (availableFrames < startupReserveFrames + writableFrames)
+      if (availableInputFrames < startupReserveFrames + writableFrames)
       {
         fadeInPending = true;
         std::memset(output, 0, static_cast<size_t>(writableFrames) * outBytesPerFrame_);
@@ -409,83 +418,111 @@ void WasapiPcmOutput::ThreadProc()
         continue;
       }
 
-      // Preserve the initial queue instead of trimming it on the first render cycle.
-      // Its post-read fill becomes the reference point for long-term clock correction.
-      const size_t targetQueueFrames = availableFrames > writableFrames
-          ? availableFrames - writableFrames : startupReserveFrames;
-      driftController.Configure(outRate_, static_cast<uint32_t>(
-          std::max(startupReserveFrames, targetQueueFrames)));
-      driftControllerConfigured = true;
       primed_ = true;
       std::printf("[WasapiPcmOutput] startup primed with %zu queued frames; applying a %zu-frame PCM fade-in.\n",
-                  availableFrames, fadeFrames);
+                  availableInputFrames, fadeFrames);
     }
 
-    const int inputAdjustment = driftControllerConfigured
-        ? driftController.NextInputFrameAdjustment(writableFrames, compensationDelta) : 0;
-    const int64_t adjustedInputFrames =
-        static_cast<int64_t>(writableFrames) + static_cast<int64_t>(inputAdjustment);
-    const size_t requestedInputFrames = static_cast<size_t>(
-        std::clamp<int64_t>(adjustedInputFrames, 1, static_cast<int64_t>(maxInputFrames)));
-    const size_t requestedInputBytes = requestedInputFrames * capBytesPerFrame_;
-    std::memset(inputStaging_.data(), 0, requestedInputBytes);
+    bool conversionFailed = false;
+    while (outputFifo.AvailableFrames() < writableFrames)
+    {
+      availableInputFrames = ring_->BytesAvailable() / capBytesPerFrame_;
+      if (availableInputFrames == 0 || outputFifo.FreeFrames() == 0)
+        break;
 
-    availableFrames = ring_->BytesAvailable() / capBytesPerFrame_;
-    const size_t framesToRead = std::min(availableFrames, requestedInputFrames);
-    const size_t bytesToRead = framesToRead * capBytesPerFrame_;
-    const size_t got = bytesToRead ? ring_->Read(inputStaging_.data(), bytesToRead) : 0;
-    const size_t readFrames = got / capBytesPerFrame_;
-    bool underrun = readFrames < requestedInputFrames;
-    if (underrun)
+      const size_t neededOutputFrames = writableFrames - outputFifo.AvailableFrames();
+      const size_t requestedInputFrames = std::min(
+          availableInputFrames, std::min(maxInputFrames, neededOutputFrames + kInputMarginFrames));
+      const size_t requestedInputBytes = requestedInputFrames * capBytesPerFrame_;
+      const size_t got = ring_->Read(inputStaging_.data(), requestedInputBytes);
+      const size_t readFrames = got / capBytesPerFrame_;
+      if (readFrames == 0)
+        break;
+
+      const int outputUpperBound = swr_get_out_samples(swr_, static_cast<int>(readFrames));
+      if (outputUpperBound < 0)
+      {
+        std::fprintf(stderr, "[WasapiPcmOutput] swr_get_out_samples failed: %d\n", outputUpperBound);
+        conversionFailed = true;
+        break;
+      }
+
+      const size_t outputCapacity = std::min(outputFifo.FreeFrames(),
+                                              static_cast<size_t>(outputUpperBound));
+      if (outputCapacity == 0)
+      {
+        std::fprintf(stderr, "[WasapiPcmOutput] resampler output FIFO unexpectedly full.\n");
+        conversionFailed = true;
+        break;
+      }
+
+      const uint8_t* inPlanes[1] = { inputStaging_.data() };
+      uint8_t* outPlanes[1] = { outputFifo.WritableData() };
+      const int convertedFrames = swr_convert(swr_, outPlanes, static_cast<int>(outputCapacity),
+                                              inPlanes, static_cast<int>(readFrames));
+      if (convertedFrames < 0)
+      {
+        std::fprintf(stderr, "[WasapiPcmOutput] swr_convert failed: %d\n", convertedFrames);
+        conversionFailed = true;
+        break;
+      }
+      if (convertedFrames > 0 && !outputFifo.Commit(static_cast<size_t>(convertedFrames)))
+      {
+        std::fprintf(stderr, "[WasapiPcmOutput] could not commit converted samples to the output FIFO.\n");
+        conversionFailed = true;
+        break;
+      }
+    }
+
+    if (conversionFailed)
+    {
+      outputFifo.Clear();
+      fadeInPending = true;
+    }
+
+    if (!driftControllerConfigured && primed_)
+    {
+      const int64_t converterDelay = std::max<int64_t>(0, swr_get_delay(swr_, outRate_));
+      const uint64_t queuedFrames =
+          static_cast<uint64_t>(ring_->BytesAvailable() / capBytesPerFrame_) +
+          outputFifo.AvailableFrames() + static_cast<uint64_t>(converterDelay);
+      const uint32_t targetQueueFrames = static_cast<uint32_t>(std::min<uint64_t>(
+          std::max<uint64_t>(startupReserveFrames, queuedFrames),
+          std::numeric_limits<uint32_t>::max()));
+      driftController.Configure(outRate_, targetQueueFrames);
+      driftControllerConfigured = true;
+    }
+
+    const size_t realFrames = outputFifo.Read(output, writableFrames);
+    if (realFrames < writableFrames)
     {
       ++underrunCount;
+      std::memset(output + realFrames * outBytesPerFrame_, 0,
+                  (static_cast<size_t>(writableFrames) - realFrames) * outBytesPerFrame_);
       if (underrunCount == 1 || (underrunCount % 100) == 0)
       {
         std::fprintf(stderr,
-                     "[WasapiPcmOutput] input underrun #%llu: read %zu of %zu requested frames (render=%u).\n",
-                     static_cast<unsigned long long>(underrunCount), readFrames,
-                     requestedInputFrames, writableFrames);
+                     "[WasapiPcmOutput] output underrun #%llu: FIFO supplied %zu of %u frames.\n",
+                     static_cast<unsigned long long>(underrunCount), realFrames, writableFrames);
       }
     }
 
-    const uint8_t* inPlanes[1] = { inputStaging_.data() };
-    uint8_t* outPlanes[1] = { output };
-    int produced = swr_convert(swr_, outPlanes, static_cast<int>(writableFrames),
-                               inPlanes, static_cast<int>(requestedInputFrames));
-
-    if (produced < 0)
+    if (realFrames > 0)
     {
-      std::fprintf(stderr, "[WasapiPcmOutput] swr_convert failed: %d\n", produced);
-      produced = 0;
-      std::memset(output, 0, static_cast<size_t>(writableFrames) * outBytesPerFrame_);
-      fadeInPending = true;
-    }
-    else if (static_cast<UINT32>(produced) < writableFrames)
-    {
-      underrun = true;
-      std::memset(output + static_cast<size_t>(produced) * outBytesPerFrame_, 0,
-                  static_cast<size_t>(writableFrames - static_cast<UINT32>(produced)) * outBytesPerFrame_);
-    }
-
-    if (produced == 0)
-      fadeInPending = true;
-
-    if (produced > 0)
-    {
-      if (fadeInPending && readFrames > 0)
+      if (fadeInPending)
       {
-        PcmBoundarySmoother::FadeInHead(output, static_cast<size_t>(produced), 2,
+        PcmBoundarySmoother::FadeInHead(output, realFrames, 2,
                                         outBits_, outSampleFmt_ == AV_SAMPLE_FMT_FLT, fadeFrames);
         fadeInPending = false;
       }
-      if (underrun)
+      if (realFrames < writableFrames)
       {
-        PcmBoundarySmoother::FadeOutTail(output, static_cast<size_t>(produced), 2, outBits_,
+        PcmBoundarySmoother::FadeOutTail(output, realFrames, 2, outBits_,
                                          outSampleFmt_ == AV_SAMPLE_FMT_FLT, fadeFrames);
         fadeInPending = true;
       }
 
-      ApplyStereoGains(output, static_cast<uint32_t>(produced));
+      ApplyStereoGains(output, static_cast<uint32_t>(realFrames));
       if (sharedMem_.IsOpen())
       {
         MeterSharedState* ms = sharedMem_.Get();
@@ -496,7 +533,7 @@ void WasapiPcmOutput::ThreadProc()
           if (outSampleFmt_ == AV_SAMPLE_FMT_FLT)
           {
             const float* f = reinterpret_cast<const float*>(output);
-            for (int i = 0; i < produced; ++i)
+            for (size_t i = 0; i < realFrames; ++i)
             {
               const float l = std::fabs(f[2 * i]), r = std::fabs(f[2 * i + 1]);
               if (l > pL) pL = l;
@@ -508,7 +545,7 @@ void WasapiPcmOutput::ThreadProc()
           else if (outSampleFmt_ == AV_SAMPLE_FMT_S16)
           {
             const int16_t* samples = reinterpret_cast<const int16_t*>(output);
-            for (int i = 0; i < produced; ++i)
+            for (size_t i = 0; i < realFrames; ++i)
             {
               const float l = std::fabs(samples[2 * i] / 32768.0f);
               const float r = std::fabs(samples[2 * i + 1] / 32768.0f);
@@ -521,7 +558,7 @@ void WasapiPcmOutput::ThreadProc()
           else if (outSampleFmt_ == AV_SAMPLE_FMT_S32)
           {
             const int32_t* samples = reinterpret_cast<const int32_t*>(output);
-            for (int i = 0; i < produced; ++i)
+            for (size_t i = 0; i < realFrames; ++i)
             {
               const float l = static_cast<float>(std::fabs(static_cast<double>(samples[2 * i]) / 2147483648.0));
               const float r = static_cast<float>(std::fabs(static_cast<double>(samples[2 * i + 1]) / 2147483648.0));
@@ -533,8 +570,8 @@ void WasapiPcmOutput::ThreadProc()
           }
           ms->peakLevels[0] = pL;
           ms->peakLevels[1] = pR;
-          ms->rmsLevels[0] = static_cast<float>(std::sqrt(sqL / produced));
-          ms->rmsLevels[1] = static_cast<float>(std::sqrt(sqR / produced));
+          ms->rmsLevels[0] = static_cast<float>(std::sqrt(sqL / realFrames));
+          ms->rmsLevels[1] = static_cast<float>(std::sqrt(sqR / realFrames));
           for (int c = 2; c < 6; ++c)
           {
             ms->peakLevels[c] = 0.0f;
@@ -545,9 +582,13 @@ void WasapiPcmOutput::ThreadProc()
         }
       }
     }
+    else
+    {
+      fadeInPending = true;
+    }
 
     hr = render_->ReleaseBuffer(writableFrames,
-        produced == 0 ? AUDCLNT_BUFFERFLAGS_SILENT : 0);
+        realFrames == 0 ? AUDCLNT_BUFFERFLAGS_SILENT : 0);
     if (FAILED(hr))
     {
       std::fprintf(stderr, "[WasapiPcmOutput] ReleaseBuffer failed: %s\n", HrStr(hr).c_str());
@@ -556,7 +597,10 @@ void WasapiPcmOutput::ThreadProc()
 
     if (driftControllerConfigured)
     {
-      const size_t queuedFrames = ring_->BytesAvailable() / capBytesPerFrame_;
+      const int64_t converterDelay = std::max<int64_t>(0, swr_get_delay(swr_, outRate_));
+      const uint64_t queuedFrames =
+          static_cast<uint64_t>(ring_->BytesAvailable() / capBytesPerFrame_) +
+          outputFifo.AvailableFrames() + static_cast<uint64_t>(converterDelay);
       queuedFramesInWindow += queuedFrames;
       ++queueSamplesInWindow;
       outputFramesInWindow += writableFrames;

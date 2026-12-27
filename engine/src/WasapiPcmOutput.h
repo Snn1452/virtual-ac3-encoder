@@ -3,6 +3,7 @@
 
 #include "ComUtil.h"
 #include "MeterSharedState.h"
+#include "PcmOutputFifo.h"
 #include "RingBuffer.h"
 #include "WasapiCapture.h"
 
@@ -40,6 +41,7 @@ public:
 
 private:
   void ThreadProc();
+  bool FillOutputFifo(size_t targetFrames);
   void ApplyStereoGains(uint8_t* data, uint32_t frames);
 
   ComPtr<IMMDevice> dev_;
@@ -63,6 +65,7 @@ private:
   MeterSharedMemory sharedMem_;
   std::array<std::atomic<float>, 2> gainsLinear_;
   std::vector<uint8_t> inputStaging_;
+  PcmOutputFifo outputFifo_;
   uint32_t cycle_ = 0;
   bool primed_ = false;
   uint64_t underrunCount_ = 0;

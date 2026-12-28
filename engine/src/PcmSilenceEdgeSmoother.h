@@ -172,7 +172,6 @@ private:
           // sample as an input silence edge during the scan below.
           activeRunStart = fadeCount;
           scanStartFrame = fadeCount;
-          activeRunStart = fadeCount;
         }
       }
 

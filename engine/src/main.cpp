@@ -163,6 +163,9 @@ static bool LoadRuntimeControlState(const std::string& path, RuntimeControlState
 
 static void ParseArgs(int argc, char** argv, Config& c)
 {
+  bool loopbackModeOverridden = false;
+  bool inputEndpointOverridden = false;
+
   for (int i = 1; i < argc; ++i)
   {
     std::string a = argv[i];
@@ -173,12 +176,12 @@ static void ParseArgs(int argc, char** argv, Config& c)
     else if (a == "--version" || a == "-v") {}                // handled in the pre-scan above
     else if (a == "--list")       c.listDevices = true;
     else if (a == "--probe")      c.probe = true;
-    else if (a == "--loopback")   c.loopback = true;
-    else if (a == "--no-loopback") c.loopback = false;
+    else if (a == "--loopback")   { c.loopback = true; loopbackModeOverridden = true; }
+    else if (a == "--no-loopback") { c.loopback = false; loopbackModeOverridden = true; }
     else if (a == "--mon")        c.monitor = true;
     else if (a == "--duration" && i + 1 < argc) c.durationSeconds = (int)std::strtol(argv[++i], nullptr, 10);
-    else if (a == "--in")         c.inName = next();
-    else if (a == "--in-id")      c.inId = next();
+    else if (a == "--in")         { c.inName = next(); c.inId.clear(); inputEndpointOverridden = true; }
+    else if (a == "--in-id")      { c.inId = next(); c.inName.clear(); inputEndpointOverridden = true; }
     else if (a == "--out")        c.outName = next();
     else if (a == "--out-id")     c.outId = next();
     else if (a == "--out-spdif")  c.outAutoSpdif = true;
@@ -213,6 +216,17 @@ static void ParseArgs(int argc, char** argv, Config& c)
         c.dtsBitRate = std::strtoll(v.c_str(), nullptr, 10);
     }
     else std::fprintf(stderr, "ignoring unknown arg: %s\n", a.c_str());
+  }
+
+  if (loopbackModeOverridden && !inputEndpointOverridden)
+  {
+    const bool defaultCableInput = !c.inName.empty() &&
+        CompareStringOrdinal(c.inName.c_str(), -1, L"CABLE Input", -1, TRUE) == CSTR_EQUAL;
+    const bool defaultCableOutput = !c.inName.empty() &&
+        CompareStringOrdinal(c.inName.c_str(), -1, L"CABLE Output", -1, TRUE) == CSTR_EQUAL;
+    c.inId.clear();
+    if (c.inName.empty() || defaultCableInput || defaultCableOutput)
+      c.inName.clear();
   }
 }
 

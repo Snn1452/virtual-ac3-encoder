@@ -84,6 +84,7 @@ add_executable(engine
   src/WasapiCapture.h
   src/PcmSampleNormalizer.h
   src/PcmBoundarySmoother.h
+  src/PcmSilenceEdgeSmoother.h
   src/PcmClockDriftController.h
   src/PcmOutputFifo.h
   src/PcmSignalDiagnostics.h

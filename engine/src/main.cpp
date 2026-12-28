@@ -1,11 +1,12 @@
 // main.cpp — virtual-ac3-encoder engine entry point.
 //
 // Wires capture -> ring buffer -> AC3/IEC61937 passthrough:
-//   * captures multichannel PCM from a virtual cable's recording endpoint (shared)
-//   * encodes it to AC3 and streams it to a chosen optical output (exclusive passthrough)
+//   * prefers WASAPI loopback capture from CABLE Input (playback endpoint)
+//   * supports direct CABLE Output recording capture when explicitly selected
+//   * encodes PCM to AC3 and streams it to a chosen optical output (exclusive passthrough)
 //
 //   engine.exe --list
-//   engine.exe --in "CABLE Output" --out "Digital Output"
+//   engine.exe --loopback --in "CABLE Input" --out "Digital Output"
 //   engine.exe --in-id {0.0.1...} --out-id {0.0.0...} --bitrate 640000
 //
 #include "ComUtil.h"
@@ -173,6 +174,7 @@ static void ParseArgs(int argc, char** argv, Config& c)
     else if (a == "--list")       c.listDevices = true;
     else if (a == "--probe")      c.probe = true;
     else if (a == "--loopback")   c.loopback = true;
+    else if (a == "--no-loopback") c.loopback = false;
     else if (a == "--mon")        c.monitor = true;
     else if (a == "--duration" && i + 1 < argc) c.durationSeconds = (int)std::strtol(argv[++i], nullptr, 10);
     else if (a == "--in")         c.inName = next();
@@ -224,10 +226,12 @@ static bool ResolveCapture(const Config& c, ComPtr<IMMDevice>& dev, EndpointInfo
     if (!DeviceEnum::GetById(c.inId, dev, &info)) { std::fprintf(stderr, "input id not found\n"); return false; }
     return true;
   }
-  if (DeviceEnum::FindByNameSubstring(flow, c.inName, dev, info))
+  const std::wstring defaultInputName = c.loopback ? L"CABLE Input" : L"CABLE Output";
+  const std::wstring& inputName = c.inName.empty() ? defaultInputName : c.inName;
+  if (DeviceEnum::FindByNameSubstring(flow, inputName, dev, info))
     return true;
   std::fprintf(stderr, "input device matching \"%s\" not found among %s endpoints (try --list)\n",
-               Narrow(c.inName.c_str()).c_str(), c.loopback ? "render" : "capture");
+               Narrow(inputName.c_str()).c_str(), c.loopback ? "render" : "capture");
   return false;
 }
 

@@ -4,6 +4,7 @@
 #include "ComUtil.h"
 #include "MeterSharedState.h"
 #include "PcmOutputFifo.h"
+#include "PcmSilenceEdgeSmoother.h"
 #include "PcmSignalDiagnostics.h"
 #include "RingBuffer.h"
 #include "WasapiCapture.h"
@@ -68,6 +69,10 @@ private:
   std::vector<uint8_t> inputStaging_;
   PcmOutputFifo outputFifo_;
   PcmSignalDiagnostics outputSignalDiagnostics_;
+  PcmSilenceEdgeSmoother silenceEdgeSmoother_;
+  uint64_t smoothedFadeOutEdges_ = 0;
+  uint64_t smoothedFadeInEdges_ = 0;
+  uint64_t repairedZeroSamples_ = 0;
   uint32_t cycle_ = 0;
   bool primed_ = false;
   uint64_t underrunCount_ = 0;

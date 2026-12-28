@@ -7,14 +7,15 @@ struct Config
 {
   bool listDevices = false;
   bool probe = false;    // probe all render endpoints for AC3 passthrough support, then exit
-  bool loopback = false; // capture the input as a RENDER endpoint via WASAPI loopback
-                         // (the render-only virtual-driver architecture)
+  bool loopback = true; // prefer WASAPI loopback from the virtual playback endpoint
+                        // (CABLE Input; direct CABLE Output capture remains available)
   bool monitor = false;  // capture-only diagnostic: report input throughput, then exit
   int  monitorSeconds = 5;
   int  durationSeconds = 0; // 0 = run until Ctrl+C; otherwise auto-stop after N seconds
 
-  // Capture (input) endpoint — the virtual cable's recording side.
-  std::wstring inName = L"CABLE Output"; // friendly-name substring (VB-CABLE default)
+  // Optional input friendly-name override. When empty, ResolveCapture selects
+  // CABLE Input for loopback or CABLE Output for direct recording capture.
+  std::wstring inName;
   std::wstring inId;                     // exact endpoint id (overrides inName)
 
   // Output endpoint — the optical / Toslink device.

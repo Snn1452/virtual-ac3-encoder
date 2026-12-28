@@ -247,6 +247,10 @@ bool WasapiPcmOutput::Start()
   underrunCount_ = 0;
   outputFifo_.Clear();
   outputSignalDiagnostics_.Reset();
+  silenceEdgeSmoother_.Reset();
+  smoothedFadeOutEdges_ = 0;
+  smoothedFadeInEdges_ = 0;
+  repairedZeroSamples_ = 0;
 
   const size_t startupReserveFrames =
       std::max<size_t>(safeFrames_, static_cast<size_t>(bufferFrames_));
@@ -297,6 +301,13 @@ bool WasapiPcmOutput::Start()
   const size_t fadeFrames = std::max<size_t>(1, outRate_ / 100); // 10 ms
   PcmBoundarySmoother::FadeInHead(initialOutput, initialFrames, 2,
                                   outBits_, outSampleFmt_ == AV_SAMPLE_FMT_FLT, fadeFrames);
+  const auto initialSmoothing = silenceEdgeSmoother_.Process(
+      initialOutput, initialFrames, 2, outBits_, outSampleFmt_ == AV_SAMPLE_FMT_FLT,
+      std::max<size_t>(2, outRate_ / 500),
+      std::max<size_t>(1, outRate_ / 2000));
+  smoothedFadeOutEdges_ += initialSmoothing.fadeOutEdges;
+  smoothedFadeInEdges_ += initialSmoothing.fadeInEdges;
+  repairedZeroSamples_ += initialSmoothing.repairedSamples;
   ApplyStereoGains(initialOutput, static_cast<uint32_t>(initialFrames));
   outputSignalDiagnostics_.Observe(initialOutput, initialFrames, 2, outBits_,
                                    outSampleFmt_ == AV_SAMPLE_FMT_FLT);
@@ -553,6 +564,17 @@ void WasapiPcmOutput::ThreadProc()
                                         outBits_, outSampleFmt_ == AV_SAMPLE_FMT_FLT, fadeFrames);
         fadeInPending = false;
       }
+      if (realFrames == writableFrames)
+      {
+        const auto smoothing = silenceEdgeSmoother_.Process(
+            output, realFrames, 2, outBits_, outSampleFmt_ == AV_SAMPLE_FMT_FLT,
+            std::max<size_t>(2, outRate_ / 500),
+            std::max<size_t>(1, outRate_ / 2000));
+        smoothedFadeOutEdges_ += smoothing.fadeOutEdges;
+        smoothedFadeInEdges_ += smoothing.fadeInEdges;
+        repairedZeroSamples_ += smoothing.repairedSamples;
+      }
+
       if (realFrames < writableFrames)
       {
         PcmBoundarySmoother::FadeOutTail(output, realFrames, 2, outBits_,
@@ -640,6 +662,17 @@ void WasapiPcmOutput::ThreadProc()
     if (signalStatsNow >= nextSignalStats)
     {
       outputSignalDiagnostics_.LogAndReset(stderr, "[WasapiPcmOutput]");
+      if (smoothedFadeOutEdges_ || smoothedFadeInEdges_ || repairedZeroSamples_)
+      {
+        std::fprintf(stderr,
+                     "[WasapiPcmOutput] silence-edge smoothing: fadeOut=%llu fadeIn=%llu repairedSamples=%llu (last 2s).\n",
+                     static_cast<unsigned long long>(smoothedFadeOutEdges_),
+                     static_cast<unsigned long long>(smoothedFadeInEdges_),
+                     static_cast<unsigned long long>(repairedZeroSamples_));
+      }
+      smoothedFadeOutEdges_ = 0;
+      smoothedFadeInEdges_ = 0;
+      repairedZeroSamples_ = 0;
       nextSignalStats = signalStatsNow + std::chrono::seconds(2);
     }
 

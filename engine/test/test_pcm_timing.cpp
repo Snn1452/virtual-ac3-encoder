@@ -4,6 +4,7 @@
 #include "PcmClockDriftController.h"
 #include "PcmOutputFifo.h"
 #include "PcmSignalDiagnostics.h"
+#include "PcmSilenceEdgeSmoother.h"
 
 #include <array>
 #include <cmath>
@@ -42,6 +43,98 @@ TEST_CASE("PCM fade-out reaches exact silence without changing earlier frames")
   CHECK(samples[12] < samples[10]);
   CHECK(samples[14] == 0);
   CHECK(samples[15] == 0);
+}
+
+TEST_CASE("PCM silence-edge smoother ramps only sustained digital-silence edges per channel")
+{
+  PcmSilenceEdgeSmoother smoother;
+  std::array<float, 256 * 2> samples{};
+  for (size_t frame = 0; frame < 256; ++frame)
+  {
+    samples[frame * 2] = 0.5f;
+    samples[frame * 2 + 1] = 0.25f;
+  }
+  for (size_t frame = 100; frame < 124; ++frame)
+    samples[frame * 2] = 0.0f;
+
+  const auto stats = smoother.Process(reinterpret_cast<uint8_t*>(samples.data()),
+                                      256, 2, 32, true, 96, 24);
+
+  CHECK(stats.fadeOutEdges == 1);
+  CHECK(stats.fadeInEdges == 1);
+  CHECK(samples[4 * 2] == doctest::Approx(0.5f).epsilon(0.0001));
+  CHECK(samples[99 * 2] == 0.0f);
+  CHECK(samples[100 * 2] == 0.0f);
+  CHECK(samples[123 * 2] == 0.0f);
+  CHECK(samples[124 * 2] == 0.0f);
+  CHECK(samples[219 * 2] == doctest::Approx(0.5f).epsilon(0.0001));
+  CHECK(samples[99 * 2 + 1] == 0.25f);
+  CHECK(samples[150 * 2 + 1] == 0.25f);
+}
+
+TEST_CASE("PCM silence-edge smoother reconstructs a short same-polarity zero dropout")
+{
+  PcmSilenceEdgeSmoother smoother;
+  std::array<float, 3> samples{{0.5f, 0.0f, 0.5f}};
+
+  const auto stats = smoother.Process(reinterpret_cast<uint8_t*>(samples.data()),
+                                      samples.size(), 1, 32, true, 96, 24);
+
+  CHECK(stats.repairedSamples == 1);
+  CHECK(samples[1] == doctest::Approx(0.5f));
+}
+
+TEST_CASE("PCM silence-edge smoother preserves an ordinary zero crossing")
+{
+  PcmSilenceEdgeSmoother smoother;
+  std::array<float, 3> samples{{0.5f, 0.0f, -0.5f}};
+
+  const auto stats = smoother.Process(reinterpret_cast<uint8_t*>(samples.data()),
+                                      samples.size(), 1, 32, true, 96, 24);
+
+  CHECK(stats.repairedSamples == 0);
+  CHECK(stats.fadeOutEdges == 0);
+  CHECK(stats.fadeInEdges == 0);
+  CHECK(samples[1] == 0.0f);
+}
+
+TEST_CASE("PCM silence-edge smoother preserves quiet nonzero audio")
+{
+  PcmSilenceEdgeSmoother smoother;
+  std::array<float, 8> samples{{0.001f, 0.0005f, 0.0f, 0.0005f,
+                                0.001f, 0.001f, 0.001f, 0.001f}};
+  const auto original = samples;
+
+  const auto stats = smoother.Process(reinterpret_cast<uint8_t*>(samples.data()),
+                                      samples.size(), 1, 32, true, 96, 24);
+
+  CHECK(stats.fadeOutEdges == 0);
+  CHECK(stats.fadeInEdges == 0);
+  CHECK(stats.repairedSamples == 0);
+  CHECK(samples == original);
+}
+
+TEST_CASE("PCM silence-edge smoother fades in after silence crossing a render-block boundary")
+{
+  PcmSilenceEdgeSmoother smoother;
+  std::array<float, 128> firstBlock{};
+  firstBlock.fill(0.5f);
+  for (size_t frame = 96; frame < firstBlock.size(); ++frame)
+    firstBlock[frame] = 0.0f;
+
+  const auto firstStats = smoother.Process(reinterpret_cast<uint8_t*>(firstBlock.data()),
+                                           firstBlock.size(), 1, 32, true, 96, 24);
+  std::array<float, 128> secondBlock{};
+  secondBlock.fill(0.5f);
+
+  const auto secondStats = smoother.Process(reinterpret_cast<uint8_t*>(secondBlock.data()),
+                                            secondBlock.size(), 1, 32, true, 96, 24);
+
+  CHECK(firstStats.fadeOutEdges == 1);
+  CHECK(secondStats.fadeInEdges == 1);
+  CHECK(secondBlock[0] == 0.0f);
+  CHECK(secondBlock[95] == doctest::Approx(0.5f).epsilon(0.0001));
+  CHECK(secondBlock[96] == 0.5f);
 }
 
 TEST_CASE("PCM drift controller corrects queue direction and has a deadband")

@@ -221,8 +221,7 @@ static bool ResolveCapture(const Config& c, ComPtr<IMMDevice>& dev, EndpointInfo
   const EDataFlow flow = c.loopback ? eRender : eCapture;
   if (!c.inId.empty())
   {
-    if (!DeviceEnum::GetById(c.inId, dev)) { std::fprintf(stderr, "input id not found\n"); return false; }
-    info.id = c.inId;
+    if (!DeviceEnum::GetById(c.inId, dev, &info)) { std::fprintf(stderr, "input id not found\n"); return false; }
     return true;
   }
   if (DeviceEnum::FindByNameSubstring(flow, c.inName, dev, info))
@@ -236,8 +235,7 @@ static bool ResolveOutput(const Config& c, ComPtr<IMMDevice>& dev, EndpointInfo&
 {
   if (!c.outId.empty())
   {
-    if (!DeviceEnum::GetById(c.outId, dev)) { std::fprintf(stderr, "output id not found\n"); return false; }
-    info.id = c.outId;
+    if (!DeviceEnum::GetById(c.outId, dev, &info)) { std::fprintf(stderr, "output id not found\n"); return false; }
     return true;
   }
   if (!c.outName.empty())

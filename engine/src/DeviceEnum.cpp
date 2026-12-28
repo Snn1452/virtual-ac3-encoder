@@ -86,13 +86,17 @@ std::vector<EndpointInfo> List(EDataFlow flow)
   return out;
 }
 
-bool GetById(const std::wstring& id, ComPtr<IMMDevice>& out)
+bool GetById(const std::wstring& id, ComPtr<IMMDevice>& out, EndpointInfo* info)
 {
   ComPtr<IMMDeviceEnumerator> en;
   if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
                               IID_PPV_ARGS(&en))))
     return false;
-  return SUCCEEDED(en->GetDevice(id.c_str(), &out));
+  if (FAILED(en->GetDevice(id.c_str(), &out)))
+    return false;
+  if (info)
+    *info = Describe(out.Get());
+  return true;
 }
 
 bool FindByNameSubstring(EDataFlow flow, const std::wstring& sub, ComPtr<IMMDevice>& out,

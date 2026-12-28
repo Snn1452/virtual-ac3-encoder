@@ -21,8 +21,8 @@ namespace DeviceEnum
 // flow = eRender (outputs) or eCapture (recording).
 std::vector<EndpointInfo> List(EDataFlow flow);
 
-// Resolve an IMMDevice by its endpoint id.
-bool GetById(const std::wstring& id, ComPtr<IMMDevice>& out);
+// Resolve an IMMDevice by its endpoint id and optionally populate its friendly-name metadata.
+bool GetById(const std::wstring& id, ComPtr<IMMDevice>& out, EndpointInfo* info = nullptr);
 
 // Find the first endpoint whose friendly name contains `sub` (case-insensitive).
 bool FindByNameSubstring(EDataFlow flow, const std::wstring& sub,

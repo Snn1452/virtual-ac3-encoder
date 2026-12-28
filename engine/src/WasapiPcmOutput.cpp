@@ -3,6 +3,7 @@
 #include "PcmBoundarySmoother.h"
 #include "PcmClockDriftController.h"
 #include "PcmOutputFifo.h"
+#include "PcmSignalDiagnostics.h"
 
 #include <mmreg.h>
 #include <ksmedia.h>
@@ -245,6 +246,7 @@ bool WasapiPcmOutput::Start()
   primed_ = false;
   underrunCount_ = 0;
   outputFifo_.Clear();
+  outputSignalDiagnostics_.Reset();
 
   const size_t startupReserveFrames =
       std::max<size_t>(safeFrames_, static_cast<size_t>(bufferFrames_));
@@ -296,6 +298,8 @@ bool WasapiPcmOutput::Start()
   PcmBoundarySmoother::FadeInHead(initialOutput, initialFrames, 2,
                                   outBits_, outSampleFmt_ == AV_SAMPLE_FMT_FLT, fadeFrames);
   ApplyStereoGains(initialOutput, static_cast<uint32_t>(initialFrames));
+  outputSignalDiagnostics_.Observe(initialOutput, initialFrames, 2, outBits_,
+                                   outSampleFmt_ == AV_SAMPLE_FMT_FLT);
 
   hr = render_->ReleaseBuffer(bufferFrames_, 0);
   if (FAILED(hr))
@@ -463,6 +467,7 @@ void WasapiPcmOutput::ThreadProc()
   uint64_t queuedFramesInWindow = 0;
   uint32_t queueSamplesInWindow = 0;
   uint64_t underrunCount = 0;
+  auto nextSignalStats = std::chrono::steady_clock::now() + std::chrono::seconds(2);
 
   while (running_.load(std::memory_order_relaxed))
   {
@@ -620,12 +625,22 @@ void WasapiPcmOutput::ThreadProc()
       fadeInPending = true;
     }
 
+    outputSignalDiagnostics_.Observe(output, writableFrames, 2, outBits_,
+                                     outSampleFmt_ == AV_SAMPLE_FMT_FLT);
+
     hr = render_->ReleaseBuffer(writableFrames,
         realFrames == 0 ? AUDCLNT_BUFFERFLAGS_SILENT : 0);
     if (FAILED(hr))
     {
       std::fprintf(stderr, "[WasapiPcmOutput] ReleaseBuffer failed: %s\n", HrStr(hr).c_str());
       break;
+    }
+
+    const auto signalStatsNow = std::chrono::steady_clock::now();
+    if (signalStatsNow >= nextSignalStats)
+    {
+      outputSignalDiagnostics_.LogAndReset(stderr, "[WasapiPcmOutput]");
+      nextSignalStats = signalStatsNow + std::chrono::seconds(2);
     }
 
     UINT32 renderPadding = 0;

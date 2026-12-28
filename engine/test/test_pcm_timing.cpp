@@ -3,6 +3,7 @@
 #include "PcmBoundarySmoother.h"
 #include "PcmClockDriftController.h"
 #include "PcmOutputFifo.h"
+#include "PcmSignalDiagnostics.h"
 
 #include <array>
 #include <cmath>
@@ -79,6 +80,44 @@ TEST_CASE("PCM drift queue measurement saturates without overflowing")
   CHECK(PcmClockDriftController::MeasureQueueFrames(
       std::numeric_limits<uint64_t>::max(), 1, 1, 1) ==
       std::numeric_limits<uint32_t>::max());
+}
+
+TEST_CASE("PCM signal diagnostics separates packet-edge jumps from normal sample steps")
+{
+  PcmSignalDiagnostics diagnostics;
+  const std::array<float, 4> firstBlock{{0.1f, -0.1f, 0.2f, -0.2f}};
+  const std::array<float, 4> secondBlock{{0.8f, -0.8f, 0.9f, -0.9f}};
+
+  diagnostics.Observe(reinterpret_cast<const uint8_t*>(firstBlock.data()), 2, 2, 32, true);
+  diagnostics.Observe(reinterpret_cast<const uint8_t*>(secondBlock.data()), 2, 2, 32, true);
+  const auto stats = diagnostics.TakeSnapshot();
+
+  REQUIRE(stats.channels == 2);
+  CHECK(stats.channel[0].maxBlockBoundaryStep == doctest::Approx(0.6).epsilon(0.0001));
+  CHECK(stats.channel[1].maxBlockBoundaryStep == doctest::Approx(0.6).epsilon(0.0001));
+  CHECK(stats.channel[0].maxInternalStep == doctest::Approx(0.1).epsilon(0.0001));
+  CHECK(stats.channel[1].maxInternalStep == doctest::Approx(0.1).epsilon(0.0001));
+  CHECK(stats.channel[0].finiteSamples == 4);
+}
+
+TEST_CASE("PCM signal diagnostics counts non-finite and over-range float samples")
+{
+  PcmSignalDiagnostics diagnostics;
+  const std::array<float, 4> samples{{
+      std::numeric_limits<float>::quiet_NaN(),
+      std::numeric_limits<float>::infinity(),
+      1.25f,
+      -0.5f
+  }};
+
+  diagnostics.Observe(reinterpret_cast<const uint8_t*>(samples.data()), 2, 2, 32, true);
+  const auto stats = diagnostics.TakeSnapshot();
+
+  CHECK(stats.channel[0].nonFiniteSamples == 1);
+  CHECK(stats.channel[1].nonFiniteSamples == 1);
+  CHECK(stats.channel[0].overRangeSamples == 1);
+  CHECK(stats.channel[1].overRangeSamples == 0);
+  CHECK(stats.channel[0].peak == doctest::Approx(1.25));
 }
 
 TEST_CASE("PCM output FIFO retains resampler surplus across fixed WASAPI blocks")

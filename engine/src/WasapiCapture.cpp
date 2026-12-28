@@ -1,6 +1,7 @@
 // WasapiCapture.cpp — shared-mode event-driven capture and loopback.
 #include "WasapiCapture.h"
 #include "PcmSampleNormalizer.h"
+#include "PcmSignalDiagnostics.h"
 
 #include <mmreg.h>
 #include <ksmedia.h>
@@ -144,6 +145,7 @@ void WasapiCapture::ThreadProc()
   std::vector<uint8_t> silentSamples(maxPacketBytes, 0);
   std::vector<uint8_t> missingDataSamples(maxPacketBytes, 0);
   bool loggedAlignmentCorrection = false;
+  PcmSignalDiagnostics signalDiagnostics;
 
   uint64_t packetsCaptured = 0;
   uint64_t capturedFrames = 0;
@@ -228,6 +230,7 @@ void WasapiCapture::ThreadProc()
       if (!input)
         input = missingDataSamples.data();
 
+      signalDiagnostics.Observe(input, frames, fmt_.channels, fmt_.bits, fmt_.isFloat);
       contentDetector_.Observe(input, frames);
 
       const size_t written = ring_->WriteAligned(input, bytes, bytesPerFrame);
@@ -282,6 +285,7 @@ void WasapiCapture::ThreadProc()
           queuedFrames, ring_->Capacity() / bytesPerFrame, peakQueuedFrames,
           static_cast<unsigned long long>(lastDevicePosition),
           static_cast<unsigned long long>(lastQpcPosition));
+      signalDiagnostics.LogAndReset(stderr, "[WasapiCapture]");
       peakQueuedFrames = queuedFrames;
       nextStats = now + std::chrono::seconds(10);
     }

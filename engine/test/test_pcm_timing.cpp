@@ -100,6 +100,28 @@ TEST_CASE("PCM signal diagnostics separates packet-edge jumps from normal sample
   CHECK(stats.channel[0].finiteSamples == 4);
 }
 
+TEST_CASE("PCM signal diagnostics reports the exact block and frame for internal and boundary jumps")
+{
+  PcmSignalDiagnostics diagnostics;
+  const std::array<float, 4> firstBlock{{0.1f, -0.1f, 0.2f, -0.2f}};
+  const std::array<float, 4> secondBlock{{0.8f, -0.8f, 0.85f, -0.85f}};
+
+  diagnostics.Observe(reinterpret_cast<const uint8_t*>(firstBlock.data()), 2, 2, 32, true);
+  diagnostics.Observe(reinterpret_cast<const uint8_t*>(secondBlock.data()), 2, 2, 32, true);
+  const auto stats = diagnostics.TakeSnapshot();
+
+  CHECK(stats.channel[0].internalStepBlock == 1);
+  CHECK(stats.channel[0].internalStepFrame == 1);
+  CHECK(stats.channel[0].internalStepBefore == doctest::Approx(0.1));
+  CHECK(stats.channel[0].internalStepAfter == doctest::Approx(0.2));
+  CHECK(stats.channel[0].boundaryStepBlock == 2);
+  CHECK(stats.channel[0].boundaryStepFrame == 0);
+  CHECK(stats.channel[0].boundaryStepBefore == doctest::Approx(0.2));
+  CHECK(stats.channel[0].boundaryStepAfter == doctest::Approx(0.8));
+  CHECK(stats.channel[0].boundaryStepsOver025 == 1);
+  CHECK(stats.channel[0].boundaryStepTimeUs > 0);
+}
+
 TEST_CASE("PCM signal diagnostics counts non-finite and over-range float samples")
 {
   PcmSignalDiagnostics diagnostics;

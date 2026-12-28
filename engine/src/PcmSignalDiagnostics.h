@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -25,6 +26,18 @@ public:
     uint64_t finiteSamples = 0;
     uint64_t nonFiniteSamples = 0;
     uint64_t overRangeSamples = 0;
+    uint64_t internalStepBlock = 0;
+    size_t internalStepFrame = 0;
+    int64_t internalStepTimeUs = 0;
+    double internalStepBefore = 0.0;
+    double internalStepAfter = 0.0;
+    uint64_t internalStepsOver025 = 0;
+    uint64_t boundaryStepBlock = 0;
+    size_t boundaryStepFrame = 0;
+    int64_t boundaryStepTimeUs = 0;
+    double boundaryStepBefore = 0.0;
+    double boundaryStepAfter = 0.0;
+    uint64_t boundaryStepsOver025 = 0;
   };
 
   struct Snapshot
@@ -37,6 +50,7 @@ public:
   void Reset() noexcept
   {
     channelCount_ = 0;
+    blockSequence_ = 0;
     previous_.fill(0.0);
     hasPrevious_.fill(false);
     ResetWindow();
@@ -47,6 +61,11 @@ public:
   {
     if (!interleaved || frames == 0 || channels == 0)
       return;
+
+    const uint64_t blockSequence = ++blockSequence_;
+    const int64_t monotonicTimeUs = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    constexpr double kLargeStepThreshold = 0.25;
 
     const size_t trackedChannels = std::min(channels, kMaxChannels);
     if (trackedChannels != channelCount_)
@@ -116,13 +135,35 @@ public:
         if (frame == 0)
         {
           if (hasPrevious_[channel])
-            stats.maxBlockBoundaryStep = std::max(
-                stats.maxBlockBoundaryStep, std::fabs(value - previous_[channel]));
+          {
+            const double delta = std::fabs(value - previous_[channel]);
+            if (delta > stats.maxBlockBoundaryStep)
+            {
+              stats.maxBlockBoundaryStep = delta;
+              stats.boundaryStepBlock = blockSequence;
+              stats.boundaryStepFrame = frame;
+              stats.boundaryStepTimeUs = monotonicTimeUs;
+              stats.boundaryStepBefore = previous_[channel];
+              stats.boundaryStepAfter = value;
+            }
+            if (delta >= kLargeStepThreshold)
+              ++stats.boundaryStepsOver025;
+          }
         }
         else if (previousInBlockValid)
         {
-          stats.maxInternalStep = std::max(
-              stats.maxInternalStep, std::fabs(value - previousInBlock));
+          const double delta = std::fabs(value - previousInBlock);
+          if (delta > stats.maxInternalStep)
+          {
+            stats.maxInternalStep = delta;
+            stats.internalStepBlock = blockSequence;
+            stats.internalStepFrame = frame;
+            stats.internalStepTimeUs = monotonicTimeUs;
+            stats.internalStepBefore = previousInBlock;
+            stats.internalStepAfter = value;
+          }
+          if (delta >= kLargeStepThreshold)
+            ++stats.internalStepsOver025;
         }
 
         previousInBlock = value;
@@ -151,6 +192,18 @@ public:
       destination.finiteSamples = source.finiteSamples;
       destination.nonFiniteSamples = source.nonFiniteSamples;
       destination.overRangeSamples = source.overRangeSamples;
+      destination.internalStepBlock = source.internalStepBlock;
+      destination.internalStepFrame = source.internalStepFrame;
+      destination.internalStepTimeUs = source.internalStepTimeUs;
+      destination.internalStepBefore = source.internalStepBefore;
+      destination.internalStepAfter = source.internalStepAfter;
+      destination.internalStepsOver025 = source.internalStepsOver025;
+      destination.boundaryStepBlock = source.boundaryStepBlock;
+      destination.boundaryStepFrame = source.boundaryStepFrame;
+      destination.boundaryStepTimeUs = source.boundaryStepTimeUs;
+      destination.boundaryStepBefore = source.boundaryStepBefore;
+      destination.boundaryStepAfter = source.boundaryStepAfter;
+      destination.boundaryStepsOver025 = source.boundaryStepsOver025;
     }
 
     ResetWindow();
@@ -168,9 +221,18 @@ public:
     {
       const auto& stats = snapshot.channel[channel];
       std::fprintf(stream,
-                   " ch%zu[peak=%.4f rms=%.4f step=%.4f edge=%.4f nan=%llu >1=%llu]",
-                   channel, stats.peak, stats.rms, stats.maxInternalStep,
+                   " ch%zu[peak=%.4f rms=%.4f step=%.4f@%lldus/b%llu:f%zu(%.4f>%.4f)#%llu edge=%.4f@%lldus/b%llu:f%zu(%.4f>%.4f)#%llu nan=%llu >1=%llu]",
+                   channel, stats.peak, stats.rms,
+                   stats.maxInternalStep,
+                   static_cast<long long>(stats.internalStepTimeUs),
+                   static_cast<unsigned long long>(stats.internalStepBlock),
+                   stats.internalStepFrame, stats.internalStepBefore, stats.internalStepAfter,
+                   static_cast<unsigned long long>(stats.internalStepsOver025),
                    stats.maxBlockBoundaryStep,
+                   static_cast<long long>(stats.boundaryStepTimeUs),
+                   static_cast<unsigned long long>(stats.boundaryStepBlock),
+                   stats.boundaryStepFrame, stats.boundaryStepBefore, stats.boundaryStepAfter,
+                   static_cast<unsigned long long>(stats.boundaryStepsOver025),
                    static_cast<unsigned long long>(stats.nonFiniteSamples),
                    static_cast<unsigned long long>(stats.overRangeSamples));
     }
@@ -188,6 +250,18 @@ private:
     uint64_t finiteSamples = 0;
     uint64_t nonFiniteSamples = 0;
     uint64_t overRangeSamples = 0;
+    uint64_t internalStepBlock = 0;
+    size_t internalStepFrame = 0;
+    int64_t internalStepTimeUs = 0;
+    double internalStepBefore = 0.0;
+    double internalStepAfter = 0.0;
+    uint64_t internalStepsOver025 = 0;
+    uint64_t boundaryStepBlock = 0;
+    size_t boundaryStepFrame = 0;
+    int64_t boundaryStepTimeUs = 0;
+    double boundaryStepBefore = 0.0;
+    double boundaryStepAfter = 0.0;
+    uint64_t boundaryStepsOver025 = 0;
   };
 
   void ResetWindow() noexcept
@@ -198,6 +272,7 @@ private:
   }
 
   size_t channelCount_ = 0;
+  uint64_t blockSequence_ = 0;
   std::array<WindowChannel, kMaxChannels> window_{};
   std::array<double, kMaxChannels> previous_{};
   std::array<bool, kMaxChannels> hasPrevious_{};

@@ -149,6 +149,7 @@ private:
       const size_t previousSilence = std::min(
           trailingSilenceFrames_[channel], minimumSilenceFrames);
       size_t activeRunStart = 0;
+      size_t scanStartFrame = 0;
 
       // Continue a fade-in when a sustained digital-silence run ended in the
       // preceding render block. Limit it so a following fade-out cannot overlap.
@@ -167,11 +168,15 @@ private:
         {
           ApplyFade(samples, 0, fadeCount, channel, channels, true);
           ++result.fadeInEdges;
+          // The ramp begins at exact digital zero. Do not rediscover its own first
+          // sample as an input silence edge during the scan below.
+          activeRunStart = fadeCount;
+          scanStartFrame = fadeCount;
           activeRunStart = fadeCount;
         }
       }
 
-      size_t frame = 0;
+      size_t frame = scanStartFrame;
       while (frame < frames)
       {
         if (!IsDigitalSilence(samples[frame * channels + channel]))
@@ -243,6 +248,9 @@ private:
             ApplyFade(samples, runEnd, fadeCount, channel, channels, true);
             ++result.fadeInEdges;
             activeRunStart = runEnd + fadeCount;
+            // Skip the samples just rewritten by this fade-in so its exact-zero
+            // first frame is not mistaken for a fresh dropout by the same scan.
+            frame = activeRunStart;
           }
         }
       }

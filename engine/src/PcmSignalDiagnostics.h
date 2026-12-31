@@ -31,6 +31,9 @@ public:
     int64_t internalStepTimeUs = 0;
     double internalStepBefore = 0.0;
     double internalStepAfter = 0.0;
+    double internalStepBeforePrevious = 0.0;
+    double internalStepAfterNext = 0.0;
+    uint8_t internalStepContextFlags = 0;
     uint64_t internalStepsOver025 = 0;
     uint64_t boundaryStepBlock = 0;
     size_t boundaryStepFrame = 0;
@@ -88,6 +91,9 @@ public:
       auto& stats = window_[channel];
       bool previousInBlockValid = false;
       double previousInBlock = 0.0;
+      bool previousBeforeInBlockValid = false;
+      double previousBeforeInBlock = 0.0;
+      bool pendingInternalStepContext = false;
 
       for (size_t frame = 0; frame < frames; ++frame)
       {
@@ -120,9 +126,18 @@ public:
         {
           ++stats.nonFiniteSamples;
           previousInBlockValid = false;
+          previousBeforeInBlockValid = false;
+          pendingInternalStepContext = false;
           if (frame + 1 == frames)
             hasPrevious_[channel] = false;
           continue;
+        }
+
+        if (pendingInternalStepContext)
+        {
+          stats.internalStepAfterNext = value;
+          stats.internalStepContextFlags |= 0x02;
+          pendingInternalStepContext = false;
         }
 
         const double magnitude = std::fabs(value);
@@ -161,11 +176,20 @@ public:
             stats.internalStepTimeUs = monotonicTimeUs;
             stats.internalStepBefore = previousInBlock;
             stats.internalStepAfter = value;
+            stats.internalStepBeforePrevious = previousBeforeInBlock;
+            stats.internalStepAfterNext = 0.0;
+            stats.internalStepContextFlags = previousBeforeInBlockValid ? 0x01 : 0;
+            pendingInternalStepContext = true;
           }
           if (delta >= kLargeStepThreshold)
             ++stats.internalStepsOver025;
         }
 
+        if (previousInBlockValid)
+        {
+          previousBeforeInBlock = previousInBlock;
+          previousBeforeInBlockValid = true;
+        }
         previousInBlock = value;
         previousInBlockValid = true;
         previous_[channel] = value;
@@ -197,6 +221,9 @@ public:
       destination.internalStepTimeUs = source.internalStepTimeUs;
       destination.internalStepBefore = source.internalStepBefore;
       destination.internalStepAfter = source.internalStepAfter;
+      destination.internalStepBeforePrevious = source.internalStepBeforePrevious;
+      destination.internalStepAfterNext = source.internalStepAfterNext;
+      destination.internalStepContextFlags = source.internalStepContextFlags;
       destination.internalStepsOver025 = source.internalStepsOver025;
       destination.boundaryStepBlock = source.boundaryStepBlock;
       destination.boundaryStepFrame = source.boundaryStepFrame;
@@ -221,12 +248,14 @@ public:
     {
       const auto& stats = snapshot.channel[channel];
       std::fprintf(stream,
-                   " ch%zu[peak=%.4f rms=%.4f step=%.4f@%lldus/b%llu:f%zu(%.4f>%.4f)#%llu edge=%.4f@%lldus/b%llu:f%zu(%.4f>%.4f)#%llu nan=%llu >1=%llu]",
+                   " ch%zu[peak=%.4f rms=%.4f step=%.4f@%lldus/b%llu:f%zu(%.4f>%.4f;ctx=%u[prev2=%.4f,next=%.4f])#%llu edge=%.4f@%lldus/b%llu:f%zu(%.4f>%.4f)#%llu nan=%llu >1=%llu]",
                    channel, stats.peak, stats.rms,
                    stats.maxInternalStep,
                    static_cast<long long>(stats.internalStepTimeUs),
                    static_cast<unsigned long long>(stats.internalStepBlock),
                    stats.internalStepFrame, stats.internalStepBefore, stats.internalStepAfter,
+                   static_cast<unsigned>(stats.internalStepContextFlags),
+                   stats.internalStepBeforePrevious, stats.internalStepAfterNext,
                    static_cast<unsigned long long>(stats.internalStepsOver025),
                    stats.maxBlockBoundaryStep,
                    static_cast<long long>(stats.boundaryStepTimeUs),
@@ -255,6 +284,9 @@ private:
     int64_t internalStepTimeUs = 0;
     double internalStepBefore = 0.0;
     double internalStepAfter = 0.0;
+    double internalStepBeforePrevious = 0.0;
+    double internalStepAfterNext = 0.0;
+    uint8_t internalStepContextFlags = 0;
     uint64_t internalStepsOver025 = 0;
     uint64_t boundaryStepBlock = 0;
     size_t boundaryStepFrame = 0;

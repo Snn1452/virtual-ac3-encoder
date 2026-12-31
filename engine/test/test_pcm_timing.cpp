@@ -253,6 +253,24 @@ TEST_CASE("PCM signal diagnostics reports the exact block and frame for internal
   CHECK(stats.channel[0].boundaryStepTimeUs > 0);
 }
 
+TEST_CASE("PCM signal diagnostics records both neighbouring samples around an internal jump")
+{
+  PcmSignalDiagnostics diagnostics;
+  const std::array<float, 5> samples{{0.10f, 0.12f, 0.80f, 0.15f, 0.14f}};
+
+  diagnostics.Observe(reinterpret_cast<const uint8_t*>(samples.data()),
+                     samples.size(), 1, 32, true);
+  const auto stats = diagnostics.TakeSnapshot();
+
+  REQUIRE(stats.channels == 1);
+  CHECK(stats.channel[0].internalStepFrame == 2);
+  CHECK(stats.channel[0].internalStepBefore == doctest::Approx(0.12));
+  CHECK(stats.channel[0].internalStepAfter == doctest::Approx(0.80));
+  CHECK(stats.channel[0].internalStepContextFlags == 0x03);
+  CHECK(stats.channel[0].internalStepBeforePrevious == doctest::Approx(0.10));
+  CHECK(stats.channel[0].internalStepAfterNext == doctest::Approx(0.15));
+}
+
 TEST_CASE("PCM signal diagnostics counts non-finite and over-range float samples")
 {
   PcmSignalDiagnostics diagnostics;

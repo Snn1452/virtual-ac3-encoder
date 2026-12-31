@@ -26,6 +26,12 @@ public:
   static constexpr size_t kDefaultSustainedSilenceFrames = 24; // 0.5 ms at 48 kHz
   static constexpr double kDigitalSilenceThreshold = 0.00001;
   static constexpr double kEdgeThreshold = 0.005;
+  static constexpr double kSingleSampleDropoutPeakThreshold = 0.05;
+  static constexpr double kSingleSampleDropoutLevelRatio = 0.10;
+  static constexpr double kSingleSampleNeighbourDeltaFloor = 0.02;
+  static constexpr double kSingleSampleNeighbourDeltaRatio = 0.20;
+  static constexpr double kSingleSampleDeviationFloor = 0.05;
+  static constexpr double kSingleSampleDeviationRatio = 0.40;
 
   void Reset() noexcept
   {
@@ -146,6 +152,35 @@ private:
 
     for (size_t channel = 0; channel < channels; ++channel)
     {
+      // Repair a single near-zero sample only when its surrounding samples are
+      // same-polarity and locally continuous. This catches non-zero dropouts
+      // (for example 0.73 -> 0.01 -> 0.72) without flattening real transients.
+      for (size_t frame = 1; frame + 1 < frames; ++frame)
+      {
+        auto& currentSample = samples[frame * channels + channel];
+        const double before = ToNormalized(samples[(frame - 1) * channels + channel]);
+        const double current = ToNormalized(currentSample);
+        const double after = ToNormalized(samples[(frame + 1) * channels + channel]);
+        const double beforeMagnitude = std::fabs(before);
+        const double afterMagnitude = std::fabs(after);
+        const double referencePeak = std::max(beforeMagnitude, afterMagnitude);
+        const double neighbourDelta = std::fabs(after - before);
+        const double expected = before + (after - before) * 0.5;
+        const double deviation = std::fabs(current - expected);
+
+        if (before * after <= 0.0 ||
+            std::min(beforeMagnitude, afterMagnitude) < kSingleSampleDropoutPeakThreshold ||
+            std::fabs(current) > referencePeak * kSingleSampleDropoutLevelRatio ||
+            neighbourDelta > std::max(kSingleSampleNeighbourDeltaFloor,
+                                      referencePeak * kSingleSampleNeighbourDeltaRatio) ||
+            deviation < std::max(kSingleSampleDeviationFloor,
+                                 referencePeak * kSingleSampleDeviationRatio))
+          continue;
+
+        SetNormalized(currentSample, expected);
+        ++result.repairedSamples;
+      }
+
       const size_t previousSilence = std::min(
           trailingSilenceFrames_[channel], minimumSilenceFrames);
       size_t activeRunStart = 0;
@@ -201,8 +236,8 @@ private:
             const double before = ToNormalized(samples[(runStart - 1) * channels + channel]);
             const double after = ToNormalized(samples[runEnd * channels + channel]);
             if (before * after > 0.0 &&
-                std::fabs(before) >= kEdgeThreshold &&
-                std::fabs(after) >= kEdgeThreshold)
+                std::fabs(before) >= kSingleSampleDropoutPeakThreshold &&
+                std::fabs(after) >= kSingleSampleDropoutPeakThreshold)
             {
               const double denominator = static_cast<double>(runLength + 1);
               for (size_t i = 0; i < runLength; ++i)

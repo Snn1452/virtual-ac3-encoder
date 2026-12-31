@@ -84,6 +84,44 @@ TEST_CASE("PCM silence-edge smoother reconstructs a short same-polarity zero dro
   CHECK(samples[1] == doctest::Approx(0.5f));
 }
 
+TEST_CASE("PCM silence-edge smoother repairs a nonzero one-sample dropout with continuous neighbours")
+{
+  PcmSilenceEdgeSmoother smoother;
+  std::array<float, 3> samples{{0.7293f, 0.0106f, 0.7180f}};
+
+  const auto stats = smoother.Process(reinterpret_cast<uint8_t*>(samples.data()),
+                                      samples.size(), 1, 32, true, 96, 24);
+
+  CHECK(stats.repairedSamples == 1);
+  CHECK(samples[1] == doctest::Approx((0.7293f + 0.7180f) * 0.5f).epsilon(0.0001));
+}
+
+TEST_CASE("PCM silence-edge smoother preserves quiet one-sample dips")
+{
+  PcmSilenceEdgeSmoother smoother;
+  std::array<float, 3> samples{{0.01f, 0.0f, 0.01f}};
+  const auto original = samples;
+
+  const auto stats = smoother.Process(reinterpret_cast<uint8_t*>(samples.data()),
+                                      samples.size(), 1, 32, true, 96, 24);
+
+  CHECK(stats.repairedSamples == 0);
+  CHECK(samples == original);
+}
+
+TEST_CASE("PCM silence-edge smoother preserves an isolated high-frequency transient")
+{
+  PcmSilenceEdgeSmoother smoother;
+  std::array<float, 3> samples{{0.6f, -0.6f, 0.6f}};
+  const auto original = samples;
+
+  const auto stats = smoother.Process(reinterpret_cast<uint8_t*>(samples.data()),
+                                      samples.size(), 1, 32, true, 96, 24);
+
+  CHECK(stats.repairedSamples == 0);
+  CHECK(samples == original);
+}
+
 TEST_CASE("PCM silence-edge smoother preserves an ordinary zero crossing")
 {
   PcmSilenceEdgeSmoother smoother;
